@@ -13,8 +13,8 @@ about the rest.
 > the forme; quoin keeps anything in it from moving that should not.
 
 - **quoin-signer** is an SSH agent whose keys live in the TPM, so no process
-  can copy them. It signs without asking for a terminal tab, or the shell
-  of an ssh or mosey login, ssh-ing to a known host, for a login to a host you allow, here or in the project's
+  can copy them. It signs without asking for a terminal tab ssh-ing to a
+  known host, for a login to a host you allow, here or in the project's
   signed policy, for git's commit signatures, and for a unit you trust by
   name, and does the same for a sign forwarded from an ssh session on a
   machine you name as your own; anything else -- a claude's `git push`,
