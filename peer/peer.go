@@ -187,10 +187,11 @@ func resolve(links []Link) *Requester {
 }
 
 // anchorFrom is the first link from i up that a grant could key on: a tab's
-// shell, or a link that is not transient; -1 if there is none.
+// shell, a remote login's shell, or a link that is not transient; -1 if
+// there is none.
 func anchorFrom(chain []Link, i int) int {
 	for ; i < len(chain); i++ {
-		if tabShell(chain, i) || !transient[chain[i].Comm] {
+		if tabShell(chain, i) || remoteShell(chain, i) || !transient[chain[i].Comm] {
 			return i
 		}
 	}
@@ -212,14 +213,56 @@ func gitSigner(l Link) bool {
 	return false
 }
 
-func tabShell(chain []Link, i int) bool {
-	l := chain[i]
-	return i+1 < len(chain) && chain[i+1].Comm == terminalServer &&
-		l.Comm == "bash" && len(l.Cmdline) == 1 && l.Sid == l.Pid && pts(l.TTY)
+// loginShell is the shell a terminal tab or a remote login starts: bash
+// with no arguments, leading its session on a pts.
+func loginShell(l Link) bool {
+	return l.Comm == "bash" && len(l.Cmdline) == 1 && l.Sid == l.Pid && pts(l.TTY)
 }
 
+func tabShell(chain []Link, i int) bool {
+	return i+1 < len(chain) && chain[i+1].Comm == terminalServer && loginShell(chain[i])
+}
+
+// remoteShell is the login shell of an ssh or a mosey session on this
+// host: a person at another machine, as a tab's shell is a person here.
+//   - ssh: its parent is the user's sshd-session (sshd before OpenSSH 9.8)
+//     and that one's parent a uid-0 sshd-session or sshd, which no
+//     process of the user's can start.
+//   - mosey: its parent is the user's mosey spawner, `mosey
+//     --serve=spawner` (comm exe after its re-exec), under pid 1 or
+//     systemd --user.
+//
+// Neither parent is dumpable, so its program and working directory are
+// unreadable here; uid, comm and argv are what the signer has.
+func remoteShell(chain []Link, i int) bool {
+	if !loginShell(chain[i]) || i+2 >= len(chain) {
+		return false
+	}
+	shell, login, above := chain[i], chain[i+1], chain[i+2]
+	if login.UID != shell.UID {
+		return false
+	}
+	if sshd[login.Comm] {
+		return above.UID == 0 && sshd[above.Comm]
+	}
+	return moseySpawner(login) && (above.Pid == 1 || systemdUser(above))
+}
+
+var sshd = map[string]bool{"sshd-session": true, "sshd": true}
+
+func moseySpawner(l Link) bool {
+	if len(l.Cmdline) != 2 || l.Cmdline[1] != "--serve=spawner" {
+		return false
+	}
+	name := filepath.Base(l.Cmdline[0])
+	return name == "mosey" || name == ".mosey-wrapped"
+}
+
+// terminal is a tab's shell, or a remote login's, running only ssh, git,
+// scp, sftp or rsync down to the leaf.
 func terminal(chain []Link, shell int) bool {
-	if !tabShell(chain, shell) || shell+2 >= len(chain) || !systemdUser(chain[shell+2]) {
+	tab := tabShell(chain, shell) && shell+2 < len(chain) && systemdUser(chain[shell+2])
+	if !tab && !remoteShell(chain, shell) {
 		return false
 	}
 	for _, l := range chain[:shell] {

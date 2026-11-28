@@ -2,7 +2,7 @@
 
 An SSH agent whose keys live in the TPM. It signs without asking for the
 main process of a unit you trust with its own logins, for a terminal tab
-ssh-ing to a host in
+or the shell of an ssh or mosey login ssh-ing to a host in
 `/etc/ssh/ssh_known_hosts`, for any program's login to a host you allow by
 name, here or in the project's signed policy file, and for git's commit
 signatures. Everything else is asked in galley: Allow once, Allow for a time
@@ -220,7 +220,14 @@ In order, the first that applies:
    the signer sees its bytes (see [policy.md](policy.md)).
 3. A login from the main process of a unit in `loginSigners`: signed.
 4. A tab's shell running ssh, git, scp, sftp or rsync, to a known host,
-   not forwarded: `terminal`.
+   not forwarded: `terminal`. So is the login shell of an ssh or a mosey
+   session on this host: a person at another machine, as a tab is a
+   person here. That is a session-leading `bash` on a pts whose parent is
+   the user's `sshd-session` under a uid-0 `sshd-session` or `sshd`, or
+   the user's mosey spawner (`mosey --serve=spawner`) under pid 1 or
+   `systemd --user`. Neither parent is dumpable, so the signer knows it by
+   uid, comm and argv only. A claude or a script started in that shell is
+   not a terminal, as in a tab.
 5. Any program's login, not forwarded (or forwarded only through
    `ssh.forwardedThrough`) and its process chain not cut short, to a host key `ssh_known_hosts` lists under a name whose most
    specific `ssh.hosts` rule is `allow`: signed, as source `host`, or
@@ -246,7 +253,8 @@ is as if there were none. So is a cut chain, a chain with no anchor, and a
 courier that is down or not configured. A forwarded sign is never covered
 by a project, only by the host's rules through `ssh.forwardedThrough`.
 
-A grant covers the asking program (a claude, a tab's shell) until the time
+A grant covers the asking program (a claude, a tab's or a remote login's
+shell) until the time
 you picked; a forwarded question's grant covers forwarded signs only.
 
 **Always** is offered on a grantable, direct question to a known host when

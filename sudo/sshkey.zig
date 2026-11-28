@@ -9,12 +9,17 @@ const p256 = "ecdsa-sha2-nistp256";
 const ed25519 = "ssh-ed25519";
 
 /// The key types golang.org/x/crypto/ssh parses, which a host key must be
-/// for quoin-signer to read the message it is in.
+/// for quoin-signer to read the message it is in. Not ssh-dss: x/crypto
+/// no longer parses it, and macOS leaves an unused DSA host key in
+/// /etc/ssh, which would make every remote sudo's message unreadable.
 const parsed = [_][]const u8{
-    "ssh-rsa",                            "ssh-dss",
-    "ecdsa-sha2-nistp256",                "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",                "ssh-ed25519",
-    "sk-ecdsa-sha2-nistp256@openssh.com", "sk-ssh-ed25519@openssh.com",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-ed25519",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+    "sk-ssh-ed25519@openssh.com",
 };
 
 /// The blob of an authorized_keys line, `type base64 [comment]`, decoded
@@ -217,6 +222,11 @@ test "a key line decodes to its blob only when the blob names the line's type" {
     try testing.expect(line("ssh-foo AAAAC3NzaC1lZDI1NTE5AAAAIE7wrGycGisT+fHX2DD9ohFP+IzDJOQ4cqprClYHszBR", &out) == null);
     try testing.expect(line("ssh-ed25519 !!!", &out) == null);
     try testing.expect(line("", &out) == null);
+}
+
+test "a DSA host key, which macOS leaves in /etc/ssh and x/crypto no longer parses, is no key line" {
+    var out: [1024]u8 = undefined;
+    try testing.expect(line("ssh-dss AAAAB3NzaC1kc3MAAACBAKuXfIEdirc6SaTeRWT+cCvJxGi7JrI4V6rilht7KbW9jDzDba7ENfuIbHOcjd06ICKMkks7ypDc4tTGCjVAfrD7tEiXL07LY8KFqsspOahy07bkw7GtIU6XGoR2TdjZBuOP6WfwdAkLoND471m201pZsK1NvMkrBOhYUISMnDy/AAAAFQC6M1G8le5X0rttO75jwUjbpt22jQAAAIEAnY0t/8bjYSZGghdLSucrBvZSoaU3eOLO9k6W9iS8UN8WGhSriiymsesZLJXaJWRQP+nF9d10DnLCMZctsy1+X6KLGUly7galg2eKjd95voBThjs9EvtRXOnOvgTdj8+OYWoyxOD380xZGwv2Q+nAtuf6m4Em4pYPin2dajExwRYAAACAKO9n+fKstoDCoLcXSZ5JPKXzKIQUJ1CXUfUSSvgp94XBKVBmm01zbVY2nXbVYhf1e6OJuPkq1XKAY1GV/pFbax6MmZ6K27qwYlwnGu+KJIbpbe4CYPNYzpf6urAPhWf6gt8q+wR0JNEId7w7ILMxg9+VAvmRtPJu9dolQpJHY5E=", &out) == null);
 }
 
 test "listed keys are every line's blob, and one bad line, an rsa key or none at all is no list" {
