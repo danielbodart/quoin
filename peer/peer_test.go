@@ -379,3 +379,54 @@ func TestAPeerInOurUsernsIsInItAndOneInAnotherIsNot(t *testing.T) {
 		t.Errorf("a peer in a namespace of its own: %v", err)
 	}
 }
+
+// From dan-desktop, logged in from a phone: an ssh login and a mosey
+// session, each with its login shell.
+var (
+	sshdListener = Link{Pid: 2008, PPid: 1, Sid: 2008, Start: 900, Comm: "sshd", Cmdline: []string{"sshd: /nix/store/0dm1lgbfbv3hx6qpsjfflnkhjnj1ha5i-openssh-10.6p2/bin/sshd -D -f /etc/ssh/sshd_config [listener] 0 of 10-100 startups"}}
+	sshdPriv     = Link{Pid: 553786, PPid: 2008, Sid: 553786, Start: 9783000, Comm: "sshd-session", Cmdline: []string{"sshd-session: dan [postauth]"}}
+	sshdUser     = Link{Pid: 553789, PPid: 553786, Sid: 553786, Start: 9783100, UID: 1000, Comm: "sshd-session", Cmdline: []string{"sshd-session: dan@pts/0"}}
+	sshShell     = Link{Pid: 553790, PPid: 553789, Sid: 553790, TTY: 34816, Start: 9783200, UID: 1000, Comm: "bash", Cmdline: []string{"-bash"}}
+	spawner      = Link{Pid: 544821, PPid: 1, Sid: 544821, Start: 9712539, UID: 1000, Comm: "exe", Cmdline: []string{"/nix/store/zr3c72cdb5akjiykhs6zmk4sd1cvlb5h-mosey-0.334.259/bin/mosey", "--serve=spawner"}}
+	moseyShell   = Link{Pid: 544851, PPid: 544821, Sid: 544851, TTY: 34816, Start: 9712800, UID: 1000, Comm: "bash", Cmdline: []string{"-bash"}}
+)
+
+func TestAChainThroughALoginFromAnotherMachineIsRemoteAndNoTerminal(t *testing.T) {
+	underUser := spawner
+	underUser.PPid = userRoot.Pid
+	wrapped := spawner
+	wrapped.Cmdline = []string{"/home/dan/.local/bin/.mosey-wrapped", "--serve=spawner"}
+	for name, top := range map[string][]Link{
+		"ssh":                            {sshShell, sshdUser, sshdPriv, sshdListener, pid1},
+		"mosey":                          {moseyShell, spawner, pid1},
+		"nixpkgs' wrapped mosey":         {moseyShell, wrapped, pid1},
+		"a spawner under systemd --user": {moseyShell, underUser, userRoot, pid1},
+	} {
+		for _, below := range [][][]string{
+			{{"ssh", "ssh", "dan-mac"}},
+			{{".claude-unwrapp", "claude"}, {"bash", "bash", "-c", "git push"}, {"git", "git", "push"}, {"ssh", "ssh", "git@github.com"}},
+		} {
+			r := FromLinks(chain(top, below...))
+			if !r.Remote || r.Terminal || r.Cut {
+				t.Errorf("%s %v: remote %v, terminal %v, cut %v", name, below[0], r.Remote, r.Terminal, r.Cut)
+			}
+		}
+	}
+}
+
+func TestOnlyARealLoginFromAnotherMachineIsRemote(t *testing.T) {
+	with := func(l Link, change func(*Link)) Link { change(&l); return l }
+	for name, top := range map[string][]Link{
+		"a tab":                                above,
+		"claude in a tab":                      {claude, tab, kgx, userRoot, pid1},
+		"an sshd and sshd-sessions not root's": {sshShell, sshdUser, with(sshdPriv, func(l *Link) { l.UID = 1000 }), with(sshdListener, func(l *Link) { l.UID = 1000 }), pid1},
+		"a uid-0 parent that is not sshd":      {sshShell, sshdUser, with(sshdPriv, func(l *Link) { l.Comm = "login" }), sshdListener, pid1},
+		"mosey's client":                       {moseyShell, with(spawner, func(l *Link) { l.Cmdline = []string{"mosey", "dan-mac"} }), pid1},
+		"another program as spawner":           {moseyShell, with(spawner, func(l *Link) { l.Cmdline = []string{"/tmp/x", "--serve=spawner"} }), pid1},
+		"a spawner under another program":      {moseyShell, with(spawner, func(l *Link) { l.PPid = claude.Pid; l.Start = claude.Start + 1 }), claude, tab, kgx, userRoot, pid1},
+	} {
+		if r := FromLinks(chain(top, []string{"ssh", "ssh", "dan-mac"})); r.Remote {
+			t.Errorf("%s is remote", name)
+		}
+	}
+}

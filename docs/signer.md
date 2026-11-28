@@ -233,7 +233,16 @@ In order, the first that applies:
    `ssh.forwardedThrough`): its namespace's value, the project's merged
    over the host's (`sshsig`, or `project`).
 7. A live grant for this process, host key, key and forwarding: signed.
-8. Otherwise: asked. With no galley to ask, refused.
+8. Otherwise: asked. With no galley to ask, refused. A requester whose
+   chain runs through a login from another machine is refused unasked,
+   with the journal source `remote login`: galley asks on this host's
+   screen, which the person at that machine cannot see. That is the
+   user's `sshd-session` under a uid-0 `sshd-session` or `sshd`, or the
+   user's mosey spawner (`mosey --serve=spawner`) under pid 1 or
+   `systemd --user`. Neither is dumpable, so the signer knows them by uid,
+   comm and argv only. Rules 3 to 7 still sign for it. Anything else
+   should come from the agent the login forwards, which asks where the
+   person is. This covers a remote sudo and a project's Always too.
 
 The project is the asking program's (the anchor's): the courier reads its
 working directory up to the nearest policy file, as

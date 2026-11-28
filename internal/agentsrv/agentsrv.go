@@ -473,8 +473,14 @@ type answered struct {
 }
 
 // ask puts the question until it is answered, the requester hangs up, or a
-// new grant covers it.
+// new grant covers it. A requester in a login from another machine is
+// refused unasked: galley asks on this host's screen, which the person at
+// the other machine cannot see, so the question would wait for nobody. That
+// login should forward its own agent, which asks where the person is.
 func (c *conn) ask(req *request) verdict {
+	if c.r.Remote {
+		return verdict{source: "remote login"}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stop, err := services.WatchHangUp(c.c, cancel)
@@ -534,7 +540,7 @@ func (c *conn) record(req *request, v verdict) {
 	}
 	attrs := []any{
 		"chain", c.r.Chain, "anchor", c.r.Anchor,
-		"cut", c.r.Cut, "session_root", c.r.SessionRoot, "terminal", c.r.Terminal,
+		"cut", c.r.Cut, "session_root", c.r.SessionRoot, "terminal", c.r.Terminal, "remote", c.r.Remote,
 		"destination", req.dest, "key", req.keyFP, "class", req.class, "namespace", req.namespace,
 		"forwarded", req.fwd, "lines", strings.Split(req.question.Text, "\n"),
 		"outcome", outcome, "source", v.source, "for", v.answer.For.String(),

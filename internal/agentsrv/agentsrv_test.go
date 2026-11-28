@@ -912,3 +912,57 @@ func TestARawSignInAPolicyNamespaceIsRefusedUnasked(t *testing.T) {
 		}
 	}
 }
+
+// remoteLogin is an ssh from the login shell of a session on this host
+// from another machine: by ssh (the user's sshd-session under root's) or
+// by mosey (the user's spawner under pid 1).
+func remoteLogin(t *testing.T, by string) *peer.Requester {
+	t.Helper()
+	ssh := peer.Link{Pid: 703, PPid: 702, Sid: 702, TTY: pts0, Start: 703, UID: uid, Comm: "ssh", Cmdline: []string{"ssh", "github.com"}}
+	shell := peer.Link{Pid: 702, PPid: 701, Sid: 702, TTY: pts0, Start: 702, UID: uid, Comm: "bash", Cmdline: []string{"-bash"}}
+	switch by {
+	case "ssh":
+		return peer.FromLinks([]peer.Link{ssh, shell,
+			{Pid: 701, PPid: 700, Sid: 700, Start: 701, UID: uid, Comm: "sshd-session", Cmdline: []string{"sshd-session: dan@pts/0"}},
+			{Pid: 700, PPid: 600, Sid: 700, Start: 700, Comm: "sshd-session", Cmdline: []string{"sshd-session: dan [postauth]"}},
+			{Pid: 600, PPid: 1, Sid: 600, Start: 600, Comm: "sshd", Cmdline: []string{"sshd: /bin/sshd -D [listener]"}},
+			pid1})
+	case "mosey":
+		return peer.FromLinks([]peer.Link{ssh, shell,
+			{Pid: 701, PPid: 1, Sid: 701, Start: 701, UID: uid, Comm: "exe", Cmdline: []string{"/nix/store/x-mosey/bin/mosey", "--serve=spawner"}},
+			pid1})
+	}
+	t.Fatalf("no remote login %q", by)
+	return nil
+}
+
+func TestARemoteLoginIsRefusedUnaskedAndAHostRuleStillSigns(t *testing.T) {
+	for _, by := range []string{"ssh", "mosey"} {
+		h := newHarness(t, 1, nil)
+		r := remoteLogin(t, by)
+		if !r.Remote || r.Terminal {
+			t.Fatalf("%s: remote %v, terminal %v", by, r.Remote, r.Terminal)
+		}
+		c := h.dial(r)
+		if err := c.bind(t, h.github, []byte("sid"), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := wait(t, c.signAsync(h.key(0), userauthData([]byte("sid"), h.key(0), nil))); err == nil {
+			t.Errorf("%s: a remote login's ssh was signed", by)
+		}
+		h.nothingAsked()
+		if !strings.Contains(h.log.String(), `"source":"remote login"`) {
+			t.Errorf("%s: journal %s", by, h.log.String())
+		}
+
+		h = newHarness(t, 1, func(s *Server) { s.Hosts = map[string]Rule{"github.com": Allow} })
+		c = h.dial(remoteLogin(t, by))
+		if err := c.bind(t, h.github, []byte("sid"), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := wait(t, c.signAsync(h.key(0), userauthData([]byte("sid"), h.key(0), nil))); err != nil {
+			t.Errorf("%s: a host rule's allow did not sign: %v", by, err)
+		}
+		h.nothingAsked()
+	}
+}
