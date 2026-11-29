@@ -51,17 +51,13 @@ type Link struct {
 // ssh-keygen -Y sign a pass-through, so a commit's signature reads
 // claude ← git commit. It decides nothing: grants, windows, SessionRoot and
 // Terminal are all the Anchor's, as they were.
-//
-// Remote is whether the chain runs through a login from another machine:
-// an ssh or a mosey session on this host. The person who started it is at
-// that machine, not at this one's screen.
 type Requester struct {
-	Chain                              []Link
-	Anchor, Shown                      *Link
-	Cut, SessionRoot, Terminal, Remote bool
-	PeerUID                            int
-	CgroupID                           uint64
-	PPid                               int
+	Chain                      []Link
+	Anchor, Shown              *Link
+	Cut, SessionRoot, Terminal bool
+	PeerUID                    int
+	CgroupID                   uint64
+	PPid                       int
 }
 
 // FromConn reads the requester from the process the kernel recorded at
@@ -169,12 +165,6 @@ func resolve(links []Link) *Requester {
 	}
 	r := &Requester{Chain: links[:n:n]}
 	r.Cut = n == 0 || r.Chain[n-1].Pid != 1
-	for i := range r.Chain {
-		if remoteLogin(r.Chain, i) {
-			r.Remote = true
-			break
-		}
-	}
 	a := -1
 	for i := range r.Chain {
 		if terminal(r.Chain, i) {
@@ -238,38 +228,6 @@ func terminal(chain []Link, shell int) bool {
 		}
 	}
 	return true
-}
-
-// remoteLogin is a link that a login from another machine runs as the
-// user:
-//   - ssh: the user's sshd-session (sshd before OpenSSH 9.8) under a uid-0
-//     sshd-session or sshd, which no process of the user's can start.
-//   - mosey: the user's spawner, `mosey --serve=spawner` (comm exe after
-//     its re-exec), under pid 1 or systemd --user.
-//
-// Neither is dumpable, so uid, comm and argv are all there is to read.
-func remoteLogin(chain []Link, i int) bool {
-	if i+1 >= len(chain) {
-		return false
-	}
-	l, parent := chain[i], chain[i+1]
-	if l.UID == 0 {
-		return false
-	}
-	if sshd[l.Comm] {
-		return parent.UID == 0 && sshd[parent.Comm]
-	}
-	return moseySpawner(l) && (parent.Pid == 1 || systemdUser(parent))
-}
-
-var sshd = map[string]bool{"sshd-session": true, "sshd": true}
-
-func moseySpawner(l Link) bool {
-	if len(l.Cmdline) != 2 || l.Cmdline[1] != "--serve=spawner" {
-		return false
-	}
-	name := filepath.Base(l.Cmdline[0])
-	return name == "mosey" || name == ".mosey-wrapped"
 }
 
 func systemdUser(l Link) bool {
