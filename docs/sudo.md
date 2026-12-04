@@ -402,8 +402,9 @@ own `SSH_AUTH_SOCK` with no bind, as no ssh connection was made. When
 that is this machine's quoin-signer, the signer takes a message on a
 connection with no bind when every host key it names is one of this
 machine's (`/etc/ssh/ssh_host_*_key.pub`, read each time) and the process
-that connected is a mosey client (`mosey`, or `.mosey-wrapped`, by its
-name). It is decided as any other sudo, rules, dialog, windows and all,
+that connected is a mosey client by its name (`mosey`, `.mosey-wrapped`,
+`moseygui`, or `.moseygui-wrapp`, nixpkgs' `.moseygui-wrapped` cut to the
+kernel's 15 bytes). It is decided as any other sudo, rules, dialog, windows and all,
 and asked in this machine's galley by the same builder as the gate asks a
 local sudo -- no "on <host>", no `from here: ` lines, the sudo's own chain
 the table. The gate's `remoteKeys` must list this machine's own signer

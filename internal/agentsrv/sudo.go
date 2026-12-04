@@ -134,15 +134,21 @@ func (c *conn) sudoBound(req *request) error {
 }
 
 // moseyClient is whether r, the process that connected, is a mosey
-// client by its name, as the sudo plugin knows mosey: "mosey", or
-// nixpkgs' ".mosey-wrapped". A process of the user may take the name;
-// what it keeps out is a relay from another machine with no bind.
+// client by its name. The client is the terminal's "mosey" or the GUI's
+// "moseygui". Nixpkgs' wrapper renames a program ".<name>-wrapped", and
+// the kernel keeps only 15 bytes of a name. So a wrapped GUI shows as
+// ".moseygui-wrapp". The GUI is not wrapped today; the name is ready for
+// the day it is. A process of the user may take any of these names. The
+// check keeps out a relay from another machine with no bind.
 func moseyClient(r *peer.Requester) bool {
 	if len(r.Chain) == 0 {
 		return false
 	}
-	comm := r.Chain[0].Comm
-	return comm == "mosey" || comm == ".mosey-wrapped"
+	switch r.Chain[0].Comm {
+	case "mosey", ".mosey-wrapped", "moseygui", ".moseygui-wrapp":
+		return true
+	}
+	return false
 }
 
 // ownHost is whether keys is not empty and every one of them is one of

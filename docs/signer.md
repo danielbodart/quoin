@@ -153,8 +153,8 @@ refused unasked when:
   none of the message's host keys;
 - on a connection with no bind, a host key it names is not this machine's
   own (`/etc/ssh/ssh_host_*_key.pub`, read each time), or the process that
-  connected is not a mosey client (`mosey`, or `.mosey-wrapped`, by its
-  name). A mosey session whose attached client runs in a terminal here
+  connected is not a mosey client by its name (`mosey`, `.mosey-wrapped`,
+  `moseygui` or `.moseygui-wrapp`). A mosey session whose attached client runs in a terminal here
   relays that client's agent with no bind; an `ssh -A` that sends no
   session-bind, or another forwarder, may bring it from far off;
 - this agent does not hold the key;

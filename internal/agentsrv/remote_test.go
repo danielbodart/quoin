@@ -981,6 +981,8 @@ func TestASudoOfThisMachineOnAnUnboundConnectionIsAskedAsItsGateAsksALocalSudo(t
 		{"all its host keys", "mosey", []ssh.PublicKey{h.server.PublicKey(), other.PublicKey()}},
 		{"one of them", "mosey", []ssh.PublicKey{other.PublicKey()}},
 		{"from nixpkgs' wrapped mosey", ".mosey-wrapped", []ssh.PublicKey{h.server.PublicKey(), other.PublicKey()}},
+		{"from the GUI client", "moseygui", []ssh.PublicKey{h.server.PublicKey(), other.PublicKey()}},
+		{"from nixpkgs' wrapped GUI client, its name cut to 15 bytes", ".moseygui-wrapp", []ssh.PublicKey{h.server.PublicKey(), other.PublicKey()}},
 	} {
 		msg := sudoMessageFor(t, s, tc.hosts...)
 		call := h.dial(moseyTab(tc.from)).sudoAsync(h.key(0), msg)
