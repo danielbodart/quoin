@@ -51,7 +51,13 @@ for target in "${targets[@]}"; do
         # through whatever the host's nsswitch.conf says: exactly the kind of
         # implicit configuration a gatekeeper should not have. -trimpath so
         # the binary names no path on the machine that built it.
-        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+        #
+        # The signer is built with GOEXPERIMENT=runtimesecret: a sealed key's
+        # sign runs in runtime/secret.Do, which erases the stack, registers
+        # and heap that the sign used (internal/secmem).
+        experiment=
+        [ "$p" = cmd/quoin-signer ] && experiment=runtimesecret
+        CGO_ENABLED=0 GOEXPERIMENT=$experiment GOOS=$os GOARCH=$arch go build -trimpath \
             -ldflags "-s -w -X main.version=$version" \
             -o "$out/${p##*/}" "./$p"
     done

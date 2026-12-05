@@ -1,7 +1,8 @@
 # A post-quantum key: plan
 
-> Status: a design note. quoin reads and verifies `ssh-mldsa44-ed25519`
-> keys on Linux and on a Mac. The TPM-sealed signer key is not built.
+> Status: built. quoin reads and verifies `ssh-mldsa44-ed25519` keys on
+> Linux and on a Mac. The signer holds a TPM-sealed `ssh-mldsa44-ed25519`
+> key ([signer.md](signer.md#the-sealed-ml-dsa-key)).
 
 ## Goal
 
@@ -29,10 +30,11 @@ These are decided (2026-12-05).
   both platforms in the same change. The remote key types are the same
   four on both: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
   `ssh-ed25519` and `ssh-mldsa44-ed25519`.
-- **Open: how the signer holds the key.** The user decides between two
-  designs. One unseals the key at signer start and keeps it in memory
-  (the design below). The other unseals it for each signature, in a
-  helper process. The sealed key waits for this decision.
+- **How the signer holds the key: "hardened A".** The signer unseals the
+  key once, at start, and keeps it in memory. The memory is hardened:
+  locked, out of core dumps, wiped on close, and the process is not
+  dumpable. The other design (unseal for each signature, in a helper
+  process) is not used.
 
 ## What x/crypto v0.60.0 gives
 
@@ -71,49 +73,67 @@ halves. A key line is about 1,860 bytes.
 4. Remote keys: the Go gate verifies `ssh-mldsa44-ed25519` answers, on
    Linux and on a Mac. A Mac runs the same Go gate under launchd
    ([sudo.md](sudo.md#macos)), so no Zig verifies a signature.
+5. The sealed signer key, below.
 
-## Design of the sealed key (not built)
+## Design of the sealed key (built)
 
-**Key file.** keygen makes 64 random bytes with `crypto/rand`. It seals
-them with `TPM2_Create` as a keyed-hash data object under the same H-2
-owner primary as the ECDSA keys: `fixedTPM`, `fixedParent`,
-`userWithAuth`, empty auth, no `sign`, no `decrypt`. The TPM limit for
-sealed data is 128 bytes on most chips, so 64 bytes fit. It writes the
+**Key file.** `quoin-signer keygen -type mldsa44-ed25519` makes 64 random
+bytes with `crypto/rand`, in locked memory. It seals them with
+`TPM2_Create` as a keyed-hash data object under the same H-2 owner
+primary as the ECDSA keys: `fixedTPM`, `fixedParent`, `userWithAuth`,
+empty auth, no `sign`, no `decrypt`, no PCR policy. The command goes over
+a session salted with the primary that encrypts the seed. It writes the
 blob as a TSS2 PRIVATE KEY file with the sealed-key OID
-(`keyfile.OIDSealedKey`), `id_mldsa44_ed25519.tpm`, and the public key
-line, `id_mldsa44_ed25519.pub`.
+(`keyfile.OIDSealedKey`), `id_mldsa44_ed25519.tpm`. It unseals the file
+again, checks that it gives the same key, and then writes the public key
+line, `id_mldsa44_ed25519.pub`. The module option is
+`services.quoin.signer.keyType`.
 
-**Load.** The signer reads the `.tpm` file at start. It unseals the seed
-with `TPM2_Unseal` on its long-lived TPM connection, makes the
-`CompositePrivateKey`, and keeps it in memory. A cleared TPM gives
-`TPM_RC_INTEGRITY`: the key is skipped with one log line, as an ECDSA key
-fails today. (The open decision above can change this step.)
+**Load.** `tpmkey.Load` accepts a sealed-key file only if its object is a
+sealed seed as above. Any sealed seed is taken as an
+`ssh-mldsa44-ed25519` seed, and it must be 64 bytes when unsealed.
 
-**Sign.** The key goes into `agentsrv.Key` as a `crypto.Signer`. The rest
-of the agent (questions, journal, SSHSIG, policy-sign, remote sudo) uses
-`ssh.NewSignerFromSigner` and needs no change.
+**Unseal.** `quoin-signer serve` first sets `PR_SET_DUMPABLE` to 0
+(`PT_DENY_ATTACH` on macOS). Then it unseals each sealed key on its TPM
+connection, over a salted session that encrypts the response, and flushes
+the object. The seed goes into an anonymous mapping of its own
+(`internal/secmem`): `mlock`, `MADV_DONTDUMP`, zeroed on close. The Go
+copy of the TPM response is zeroed. A cleared TPM gives `TPM_RC_INTEGRITY`:
+the key is skipped with one log line, and the other keys serve.
 
-## Changes still to make
+**Sign.** The key goes into `agentsrv.Key` as a `crypto.Signer`
+(`tpmkey.Sealed`). For each signature it makes the
+`CompositePrivateKey` from the seed and signs, inside
+`runtime/secret.Do`. The release builds the signer with
+`GOEXPERIMENT=runtimesecret`, so Go erases the stack, the registers and
+the heap of each signature. The rest of the agent (questions, journal,
+SSHSIG, policy-sign, remote sudo) uses `ssh.NewSignerFromSigner` and has
+no change.
 
-1. `internal/tpmkey`: a second key kind. `Key.Public` becomes a
-   `crypto.PublicKey`. Add `Seal` and `Unseal`. The loader accepts the
-   sealed-key OID for this one algorithm only.
-2. `keygen -type mldsa44-ed25519`, and a module option for it.
-3. Tests on swtpm: seal, unseal, sign, verify; cleared TPM; a blob from
-   another TPM.
+**Tests.** On swtpm: seal, unseal, sign, verify; the seed is not in the
+file; a cleared TPM; a blob from another TPM; no object left loaded; a
+sealed key next to a P-384 key. The agent asks about a composite key by
+the same rules as an ECDSA key. `mise run test` runs the signer's
+packages again with `GOEXPERIMENT=runtimesecret`.
 
 ## Security change
 
 An ECDSA key never leaves the TPM. A thief with code execution as
 `quoin-signer` can sign only while on that host. The sealed seed is in
-the signer's memory in clear. The same thief can copy it and sign from
-anywhere, for ever, until the key is removed. At rest, the blob is still
-useless off its chip. `LimitCORE=0`, `MemoryDenyWriteExecute` and the
-unit sandbox stay. Go cannot reliably erase key memory.
+the signer's memory in clear. Root, or code that runs inside the signer
+process, can copy it and sign from anywhere, for ever, until the key is
+removed. Another process of `quoin-signer` cannot read it: the signer is
+not dumpable. At rest, the blob is useless off its chip. `LimitCORE=0`,
+`MemoryDenyWriteExecute` and the unit sandbox stay.
+
+Go copies of the key are not all erased. Without `runtimesecret`, the
+composite key made for each signature stays on the heap until the
+garbage collector reuses the memory. The TPM transport's own buffers
+hold the encrypted response only.
 
 A PCR policy on the sealed object would stop an unseal after a boot
 change. It would also break the key at each firmware or kernel update.
-This plan does not use one.
+The key does not use one.
 
 ## Confirmed
 

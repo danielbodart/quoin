@@ -35,8 +35,11 @@ run = [
 # The TPM and SSHSIG tests skip without swtpm and ssh-keygen, unless
 # QUOIN_REQUIRE_SWTPM or QUOIN_REQUIRE_SSH_KEYGEN is set, as CI sets them.
 [tasks.test]
-description = "go test, every package"
-run = "go test ./..."
+description = "go test, every package, and the signer's packages again as the release builds them"
+run = [
+  "go test ./...",
+  "GOEXPERIMENT=runtimesecret go test ./internal/secmem ./internal/tpmkey ./cmd/quoin-signer",
+]
 
 # The race detector's runtime is C, so this is the one task that turns cgo
 # on, for itself, and needs a C compiler (CI's race job has gcc; locally,

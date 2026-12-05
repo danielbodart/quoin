@@ -134,6 +134,16 @@ in
         default.
       '';
     };
+    keyType = mkOption {
+      type = types.enum [ "ecdsa" "mldsa44-ed25519" ];
+      default = "ecdsa";
+      description = ''
+        The type of the key quoin-signer-keygen makes. ecdsa is a key in
+        the TPM, of keyCurve. mldsa44-ed25519 is an ssh-mldsa44-ed25519
+        software key: the TPM seals it on this disk, and the signer unseals
+        it into locked memory when it starts. The signer takes both types.
+      '';
+    };
     keyCurve = mkOption {
       type = types.enum [ "auto" "p256" "p384" ];
       default = "auto";
@@ -282,7 +292,7 @@ in
       description = "quoin-signer: a new key in the TPM, in /var/lib/quoin-signer/new";
       serviceConfig = tpm // {
         Type = "oneshot";
-        ExecStart = utils.escapeSystemdExecArgs [ signer "keygen" "-out" "/var/lib/quoin-signer/new" "-comment" "${cfg.forUser}@${config.networking.hostName}" "-curve" cfg.keyCurve ];
+        ExecStart = utils.escapeSystemdExecArgs [ signer "keygen" "-out" "/var/lib/quoin-signer/new" "-comment" "${cfg.forUser}@${config.networking.hostName}" "-type" cfg.keyType "-curve" cfg.keyCurve ];
         StateDirectory = [ "quoin-signer" "quoin-signer/new" ];
         StateDirectoryMode = "0700";
       };

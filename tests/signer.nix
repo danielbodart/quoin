@@ -15,6 +15,7 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   fakegalley = lib.getExe self.packages.${system}.fakegalley;
   agenttamper = self.packages.${system}.agenttamper;
+  signerBin = lib.getExe' self.packages.${system}.quoin "quoin-signer";
   vmlib = import ./vmlib.nix { inherit pkgs; };
 
   hostKeys = pkgs.runCommand "signer-test-host-keys" { nativeBuildInputs = [ pkgs.openssh ]; } ''
@@ -271,6 +272,27 @@ in
     start("tab", "${shapes}/bin/.kgx-wrapped -qfc 'exec bash' /dev/null")
     start("claude", "${shapes}/bin/claude")
     machine.succeed("install -o dan -m 0644 /root/id_ecdsa.pub /run/claude/key.pub")
+
+    with subtest("a sealed ssh-mldsa44-ed25519 key is unsealed at start into locked memory, offered and signs"):
+        machine.succeed("systemd-run --wait --pipe --quiet --collect -p User=quoin-signer -p Group=quoin-signer "
+                        "-p SupplementaryGroups=tss -- ${signerBin} keygen -type mldsa44-ed25519 "
+                        "-out /var/lib/quoin-signer/new -comment dan@pq")
+        pq = machine.succeed("cat /var/lib/quoin-signer/new/id_mldsa44_ed25519.pub").strip()
+        assert pq.startswith("ssh-mldsa44-ed25519 ") and pq.endswith(" dan@pq"), pq
+        machine.succeed("mv /var/lib/quoin-signer/new/id_mldsa44_ed25519.tpm /var/lib/quoin-signer/")
+        machine.succeed("systemctl restart quoin-signer.service")
+        out = machine.succeed(as_dan("ssh-add -L"))
+        assert " ".join(pq.split()[:2]) in out and "dan@machine" in out, out
+        pid = machine.succeed("systemctl show -P MainPID quoin-signer.service").strip()
+        # Not dumpable: the kernel gives its /proc files to root.
+        assert machine.succeed(f"stat -c %U /proc/{pid}/mem").strip() == "root"
+        locked = machine.succeed(f"awk '/^VmLck:/ {{print $2}}' /proc/{pid}/status").strip()
+        assert int(locked) > 0, locked
+        machine.succeed(f"install -d -o dan -m 0700 /run/pq && echo '{pq}' > /run/pq/key.pub && echo hello > /run/pq/msg")
+        machine.succeed(f"echo 'dan {' '.join(pq.split()[:2])}' > /run/pq/allowed && chown -R dan /run/pq")
+        assert run("claude", "ssh-keygen -Y sign -f /run/pq/key.pub -n git /run/pq/msg") == 0
+        machine.succeed("ssh-keygen -Y verify -f /run/pq/allowed -I dan -n git -s /run/pq/msg.sig < /run/pq/msg")
+        machine.succeed("rm /var/lib/quoin-signer/id_mldsa44_ed25519.tpm && systemctl restart quoin-signer.service")
 
     with subtest("a terminal tab to a known host signs silently and the ECDSA login works"):
         asked = len(events("question"))

@@ -152,3 +152,10 @@ func TestTheSchemaMatchesTheConfig(t *testing.T) {
 		t.Errorf("schema's ssh has %v, config's has %v", ssh, want)
 	}
 }
+
+func TestKeygenTakesEcdsaOrMLDSAAlone(t *testing.T) {
+	err := runKeygen([]string{"-out", t.TempDir(), "-type", "rsa"})
+	if err == nil || !strings.Contains(err.Error(), `-type "rsa" is not ecdsa or mldsa44-ed25519`) {
+		t.Errorf("got %v", err)
+	}
+}

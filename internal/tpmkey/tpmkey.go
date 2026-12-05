@@ -1,7 +1,9 @@
 // Package tpmkey holds SSH keys in the TPM, in stock ssh-tpm-agent's file
 // format: ECDSA P-256 or P-384, empty auth, under the transient H-2 ECC
-// primary of the owner hierarchy. It is the only importer of go-tpm. It never
-// touches a persistent handle.
+// primary of the owner hierarchy. It also holds one software key, an
+// ssh-mldsa44-ed25519 key whose seed the TPM seals under the same primary
+// (sealed.go). It is the only importer of go-tpm. It never touches a
+// persistent handle.
 package tpmkey
 
 import (
@@ -33,8 +35,12 @@ var (
 type Key struct {
 	Path    string
 	Comment string
-	Public  *ecdsa.PublicKey
-	tk      *keyfile.TPMKey
+	// Public is an ECDSA key's public key. It is nil for a sealed key,
+	// whose public key is known only when it is unsealed.
+	Public *ecdsa.PublicKey
+	// Sealed is an ssh-mldsa44-ed25519 key whose seed the TPM seals.
+	Sealed bool
+	tk     *keyfile.TPMKey
 }
 
 // Load parses every *.tpm in dir without touching the TPM. A file that does
@@ -65,8 +71,9 @@ func loadFile(path string) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !tk.Keytype.Equal(keyfile.OIDLoadableKey) {
-		return nil, errors.New("not a loadable key")
+	sealed := tk.Keytype.Equal(keyfile.OIDSealedKey)
+	if !sealed && !tk.Keytype.Equal(keyfile.OIDLoadableKey) {
+		return nil, errors.New("not a loadable key or a sealed key")
 	}
 	if !tk.EmptyAuth {
 		return nil, errors.New("has a passphrase")
@@ -77,6 +84,12 @@ func loadFile(path string) (*Key, error) {
 	pub, err := tk.Pubkey.Contents()
 	if err != nil {
 		return nil, err
+	}
+	if sealed {
+		if err := checkSealed(pub); err != nil {
+			return nil, err
+		}
+		return &Key{Path: path, Comment: tk.Description, Sealed: true, tk: tk}, nil
 	}
 	if pub.Type != tpm2.TPMAlgECC || !pub.ObjectAttributes.SignEncrypt {
 		return nil, errNotECDSA
@@ -110,11 +123,12 @@ func hashOf(c elliptic.Curve) crypto.Hash {
 // TPM is one long-lived connection with the parent and every key used so far
 // kept loaded on it.
 type TPM struct {
-	open   func() (transport.TPMCloser, error)
-	mu     sync.Mutex
-	tpm    transport.TPMCloser
-	parent *tpm2.AuthHandle
-	loaded map[*Key]tpm2.AuthHandle
+	open      func() (transport.TPMCloser, error)
+	mu        sync.Mutex
+	tpm       transport.TPMCloser
+	parent    *tpm2.AuthHandle
+	parentPub *tpm2.TPMTPublic
+	loaded    map[*Key]tpm2.AuthHandle
 }
 
 func Device(path string) *TPM {
@@ -193,11 +207,11 @@ func (t *TPM) connect() error {
 		t.tpm = tpm
 	}
 	if t.parent == nil {
-		parent, _, err := keyfile.CreateSRK(keyfile.NewTPMSession(t.tpm), tpm2.TPMRHOwner, nil)
+		parent, pub, err := keyfile.CreateSRK(keyfile.NewTPMSession(t.tpm), tpm2.TPMRHOwner, nil)
 		if err != nil {
 			return err
 		}
-		t.parent = parent
+		t.parent, t.parentPub = parent, pub
 	}
 	return nil
 }
@@ -210,6 +224,7 @@ func (t *TPM) reset() {
 	}
 	t.tpm = nil
 	t.parent = nil
+	t.parentPub = nil
 	clear(t.loaded)
 }
 

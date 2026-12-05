@@ -74,6 +74,7 @@ in `tss`. Log out and in after leaving it.
 | `ssh.hosts.<name>` | `{ }` | A direct login from any program to the host key listed under `name` in `ssh_known_hosts`, or under a name the pattern `name` matches: `allow` or `ask`. |
 | `loginSigners` | `[ ]` | System units, `name.service`, whose main process, run as `forUser`, has its logins signed unasked. |
 | `policySigners` | `[ ]` | System units whose main process, run as `forUser`, may send a `policy-sign` marked `approved`, which is signed unasked, and nothing else. |
+| `keyType` | `"ecdsa"` | The type of the key `quoin-signer-keygen` makes: `ecdsa` (in the TPM) or `mldsa44-ed25519` (sealed by the TPM). See [The sealed ML-DSA key](#the-sealed-ml-dsa-key). Not in the config file. |
 | `keyCurve` | `"auto"` | The curve of the key `quoin-signer-keygen` makes: `auto`, `p256` or `p384`. See [Key curves](#key-curves). Not in the config file. |
 
 `ssh.hosts` keys may be patterns: `*` alone is one label, `*` within a
@@ -386,6 +387,59 @@ To change a host from a P-256 key to a P-384 key:
 The agent offers its keys in file name order. ssh tries each key in that
 order. Remove the old key soon, so that a server does not count a failed
 try against `MaxAuthTries`.
+
+## The sealed ML-DSA key
+
+The signer can also hold one `ssh-mldsa44-ed25519` key. This key is
+post-quantum. It is a software key: the TPM cannot make or use ML-DSA
+keys. The TPM seals the key's 64-byte seed. Use it where quoin or your own
+config verifies, for example `services.quoin.sudo.remoteKeys`. GitHub
+refuses ML-DSA keys, so keep the P-384 key for GitHub and for commit
+signatures.
+
+**At rest.** `id_mldsa44_ed25519.tpm` is a TSS2 sealed key: a keyed-hash
+data object under the same owner primary as the ECDSA keys. It is fixed
+to this TPM and has an empty auth and no PCR policy. The file is useless
+on another chip or after a TPM clear. Keep it on the local disk. Do not
+put it in git.
+
+**In use.** The signer unseals the seed once, when it starts. The unseal
+uses a session that is salted with the primary and encrypts the
+response, so the seed does not cross the TPM bus in clear. The seed goes
+into memory that the signer maps for it alone. That memory is locked
+(never swapped), left out of core dumps, and wiped when the key closes.
+The signer also sets `PR_SET_DUMPABLE` to 0, so no other process of the
+`quoin-signer` user can read its memory. For each signature, the signer
+makes the composite key from the seed in `runtime/secret.Do`. The release
+builds the signer with `GOEXPERIMENT=runtimesecret`, so Go erases the
+stack, the registers and the heap that the signature used.
+
+**Approval.** The key is in the agent next to the ECDSA keys. The same
+rules ask about it: the same questions, grants, journal lines and remote
+sudo answers.
+
+**Limits.** An ECDSA key never leaves the TPM. The sealed seed is in the
+signer's memory in clear. Root, or code that runs inside the signer
+process, can copy it and sign from anywhere until you remove the key. A TPM that is cleared, or a different chip,
+gives `TPM cleared or a different chip` at start: the signer skips the key
+with one log line and serves the other keys.
+
+**macOS.** The signer runs on Linux only, because it needs a TPM. The
+memory code (`internal/secmem`) also builds for macOS. There it locks the
+memory and sets `PT_DENY_ATTACH`. macOS has no `MADV_DONTDUMP`.
+
+To add the key:
+
+1. Empty `/var/lib/quoin-signer/new/`.
+2. Set `services.quoin.signer.keyType = "mldsa44-ed25519"` and deploy.
+3. Make the key: `sudo systemctl start quoin-signer-keygen`.
+4. Read the public key: `sudo cat /var/lib/quoin-signer/new/id_mldsa44_ed25519.pub`.
+   It starts with `ssh-mldsa44-ed25519`.
+5. Add the public key where quoin verifies, for example
+   `services.quoin.sudo.remoteKeys` on the other hosts. Deploy.
+6. Move the key in: `sudo mv /var/lib/quoin-signer/new/id_mldsa44_ed25519.tpm /var/lib/quoin-signer/`.
+7. Restart the signer: `sudo systemctl restart quoin-signer`.
+8. Make sure that `ssh-add -l` shows the key.
 
 ## Recovery
 

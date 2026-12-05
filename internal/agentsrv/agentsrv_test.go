@@ -912,3 +912,48 @@ func TestARawSignInAPolicyNamespaceIsRefusedUnasked(t *testing.T) {
 		}
 	}
 }
+
+// An ssh-mldsa44-ed25519 key, as the signer holds a sealed one, is listed
+// beside an ECDSA key and is asked about by the same rules.
+func TestACompositeKeyIsListedAndAskedAboutAsAnECDSAKeyIs(t *testing.T) {
+	h := newHarness(t, 1, func(s *Server) {
+		k, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Keys = append(s.Keys, Key{Signer: k, Comment: "dan@pq"})
+	})
+	c := h.dial(tab())
+	keys, err := c.List()
+	if err != nil || len(keys) != 2 || keys[1].Format != ssh.KeyAlgoMLDSA44Ed25519 || keys[1].Comment != "dan@pq" {
+		t.Fatalf("listed %v, %v", keys, err)
+	}
+	pq := h.key(1)
+
+	if err := c.bind(t, h.github, []byte("sid"), false); err != nil {
+		t.Fatal(err)
+	}
+	data := userauthData([]byte("sid"), pq, nil)
+	sig, err := c.SignWithFlags(pq, data, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pq.Verify(data, sig); err != nil {
+		t.Fatalf("the signature does not verify: %v", err)
+	}
+	h.nothingAsked()
+
+	f := h.dial(tab())
+	if err := f.bind(t, h.github, []byte("sid2"), true); err != nil {
+		t.Fatal(err)
+	}
+	done := f.signAsync(pq, userauthData([]byte("sid2"), pq, nil))
+	a := h.next()
+	if !strings.Contains(a.q.Text, "forwarded") {
+		t.Errorf("asked %+v", a.q)
+	}
+	a.reply <- answered{}
+	if err := wait(t, done); err == nil {
+		t.Fatal("a refused forwarded sign was signed")
+	}
+}

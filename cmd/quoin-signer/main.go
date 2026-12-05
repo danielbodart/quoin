@@ -20,6 +20,7 @@ import (
 
 	"github.com/danielbodart/quoin/internal/agentsrv"
 	"github.com/danielbodart/quoin/internal/grant"
+	"github.com/danielbodart/quoin/internal/secmem"
 	"github.com/danielbodart/quoin/internal/tpmkey"
 	"github.com/danielbodart/quoin/sdnotify"
 )
@@ -45,10 +46,14 @@ const usage = `quoin-signer -- SSH keys in the TPM, asked for through galley
   quoin-signer schema
         Print the config file's JSON Schema.
 
-  quoin-signer keygen -out DIR [-comment C] [-curve auto|p256|p384] [--no-da]
-        Make a key in the TPM and write DIR/id_ecdsa.tpm and DIR/id_ecdsa.pub
-        in stock ssh-tpm-agent's format. auto, the default, is p384 when the
-        TPM has P-384 and SHA-384, else p256.
+  quoin-signer keygen -out DIR [-type ecdsa|mldsa44-ed25519] [-comment C]
+                     [-curve auto|p256|p384] [--no-da]
+        ecdsa (the default): make a key in the TPM and write DIR/id_ecdsa.tpm
+        and DIR/id_ecdsa.pub in stock ssh-tpm-agent's format. auto, the
+        default curve, is p384 when the TPM has P-384 and SHA-384, else p256.
+        mldsa44-ed25519: make an ssh-mldsa44-ed25519 key, seal its seed with
+        the TPM and write DIR/id_mldsa44_ed25519.tpm and
+        DIR/id_mldsa44_ed25519.pub. -curve does not apply.
 
   quoin-signer version
         Print the release this binary is, as scripts/build.sh stamped it.
@@ -121,6 +126,11 @@ func runServe(argv []string) error {
 	if err != nil {
 		return err
 	}
+	// Before a sealed key is unsealed: no other process of quoin-signer's
+	// may read this one's memory, and it dumps no core.
+	if err := secmem.Harden(); err != nil {
+		return err
+	}
 	loaded, err := tpmkey.Load(keyDir, log)
 	if err != nil {
 		return err
@@ -135,7 +145,12 @@ func runServe(argv []string) error {
 		s.Policy = &agentsrv.Policy{Courier: p.Courier, AllowedSigners: p.AllowedSigners, FileName: p.FileName, Home: u.HomeDir}
 	}
 	for _, k := range loaded {
-		s.Keys = append(s.Keys, agentsrv.Key{Signer: k.Signer(tpm), Comment: k.Comment})
+		signer, err := k.Open(tpm)
+		if err != nil {
+			log.Warn("tpm key skipped", "file", k.Path, "err", err)
+			continue
+		}
+		s.Keys = append(s.Keys, agentsrv.Key{Signer: signer, Comment: k.Comment})
 	}
 	if n := sdnotify.FromEnv(); n != nil {
 		if err := n.Ready(fmt.Sprintf("%d keys", len(s.Keys))); err != nil {
@@ -182,7 +197,8 @@ func runCheck(argv []string) error {
 
 func runKeygen(argv []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	out := fs.String("out", "", "the directory to write id_ecdsa.tpm and id_ecdsa.pub to")
+	out := fs.String("out", "", "the directory to write the key's .tpm and .pub to")
+	typ := fs.String("type", "ecdsa", "the key's type: ecdsa (in the TPM) or mldsa44-ed25519 (sealed by the TPM)")
 	comment := fs.String("comment", "", "the public key's comment")
 	curve := fs.String("curve", string(tpmkey.Auto), "the key's curve: auto (p384 when the TPM has it, else p256), p256 or p384")
 	noDA := fs.Bool("no-da", false, "turn off the key's dictionary-attack protection")
@@ -191,6 +207,18 @@ func runKeygen(argv []string) error {
 	}
 	if *out == "" {
 		return errors.New("-out is required")
+	}
+	switch *typ {
+	case "ecdsa":
+	case "mldsa44-ed25519":
+		pub, err := tpmkey.GenerateSealed(tpmkey.Device(tpmDevice), *out, *comment, *noDA)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("made an %s key, sealed by the TPM, in %s\n", pub.Type(), *out)
+		return nil
+	default:
+		return fmt.Errorf("-type %q is not ecdsa or mldsa44-ed25519", *typ)
 	}
 	c, err := tpmkey.ParseCurve(*curve)
 	if err != nil {
