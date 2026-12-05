@@ -302,7 +302,12 @@ what the gate decided: `!decision` (`dialog` or `question`), `!presence`
 (`required` or `none`), `!window` (the most seconds a window may be, 0
 for none), `!rule` (the pattern and its source, when a rule asked) and
 `!window-key` (the key that opened the window, when a window made it a
-question). A message over the agent's limit has the chain's command lines
+question). The host's keys are the files `/etc/ssh/ssh_host_*_key.pub`
+in name order. The gate, and the Mac's plugin, skip a file whose key type
+golang.org/x/crypto does not read, such as the DSA key macOS leaves there;
+`ssh-mldsa44-ed25519` is read. The signer also skips a host key in the
+message that it does not read. Such a key never makes the message
+unreadable. A message over the agent's limit has the chain's command lines
 left out from the top of the chain down until it fits, and says so; the
 command, danger lines and variables are never cut, and what still does
 not fit is refused, "command too long for the gate".

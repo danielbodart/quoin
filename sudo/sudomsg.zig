@@ -474,6 +474,30 @@ test "the message is Go's golden bytes for Go's example and its dialog" {
     try testing.expectEqualSlices(u8, @embedFile("testdata/sudomsg/message-dialog.bin"), try marshal(dialog(&keys), &out));
 }
 
+/// Go's compositeHostKey: the ssh-mldsa44-ed25519 key whose ML-DSA-44
+/// seed is 32 bytes of seed and whose Ed25519 seed is 32 of seed + 1.
+fn compositeHostKey(out: []u8, seed: u8) []u8 {
+    const kp = std.crypto.sign.mldsa.MLDSA44.newKeyFromSeed(&@as([32]u8, @splat(seed)));
+    const ed = std.crypto.sign.Ed25519.KeyPair.generateDeterministic(@splat(seed + 1)) catch unreachable; // proven: a fixed seed is a valid one
+    var key: [std.crypto.sign.mldsa.MLDSA44.PublicKey.encoded_length + 32]u8 = undefined;
+    @memcpy(key[0 .. key.len - 32], &kp.pk.toBytes());
+    @memcpy(key[key.len - 32 ..], &ed.public_key.toBytes());
+    var w: Writer = .{ .out = out };
+    w.string("ssh-mldsa44-ed25519") catch unreachable; // proven: 1371 bytes fit the caller's 1400
+    w.string(&key) catch unreachable; // proven: as above
+    return out[0..w.at];
+}
+
+test "the message of a host with an ssh-mldsa44-ed25519 host key is Go's golden bytes" {
+    var keys: [3][64]u8 = undefined;
+    var composite: [1400]u8 = undefined;
+    var m = dialog(&keys);
+    const hosts = [_][]const u8{ compositeHostKey(&composite, 5), m.host_keys[1] };
+    m.host_keys = &hosts;
+    var out: [4096]u8 = undefined;
+    try testing.expectEqualSlices(u8, @embedFile("testdata/sudomsg/message-mldsa-host.bin"), try marshal(m, &out));
+}
+
 test "the darwin plugin's message, with the defaults, is a dialog with presence required and no window" {
     var keys: [3][64]u8 = undefined;
     const e = example(&keys);

@@ -3,6 +3,7 @@ package sudomsg
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -107,7 +108,94 @@ func TestTheMessageEncodesToTheGoldenBytesAndParsesBackFieldForField(t *testing.
 }
 
 // zigCopies are the goldens the Zig mirror holds itself to.
-var zigCopies = []string{"message.bin", "message-dialog.bin", "answer.bin", "answer-cases.bin"}
+var zigCopies = []string{"message.bin", "message-dialog.bin", "message-mldsa-host.bin", "answer.bin", "answer-cases.bin"}
+
+// compositeHostKey is the ssh-mldsa44-ed25519 key whose ML-DSA-44 seed is
+// 32 bytes of seed and whose Ed25519 seed is 32 bytes of seed+1, as the
+// Zig mirror derives it.
+func compositeHostKey(t testing.TB, seed byte) []byte {
+	t.Helper()
+	raw := slices.Concat(bytes.Repeat([]byte{seed}, 32), bytes.Repeat([]byte{seed + 1}, 32))
+	k, err := ssh.NewCompositePrivateKey(ssh.KeyAlgoMLDSA44Ed25519, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(k.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub.Marshal()
+}
+
+// The message of a host with an ssh-mldsa44-ed25519 host key, first in
+// name order, and an ed25519 one is golden too, and reads back whole.
+func TestAMessageNamingAnMLDSAHostKeyIsGoldenAndReadsBack(t *testing.T) {
+	m := dialog(t)
+	m.HostKeys = [][]byte{compositeHostKey(t, 5), hostKey(t, 2)}
+	b, err := m.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(golden(t, "message-mldsa-host.bin", b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, m) {
+		t.Errorf("parsed %+v", back)
+	}
+}
+
+// keyFile is the blob of an OpenSSH .pub file in sudo/testdata/sudomsg,
+// whatever its type.
+func keyFile(t *testing.T, name string) []byte {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "..", "sudo", "testdata", "sudomsg", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(string(text))
+	blob, err := base64.StdEncoding.DecodeString(f[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return blob
+}
+
+// A host key the signer cannot read, a DSA key as macOS leaves in
+// /etc/ssh, an unknown type or a blob that is no key, is skipped: the
+// message is read with the host keys it can, an ML-DSA one from ssh-keygen
+// among them. With none it can read, it is still read, with no host keys,
+// which no bind then names.
+func TestAHostKeyTheSignerCannotReadIsSkippedNotRefused(t *testing.T) {
+	dsa := keyFile(t, "ssh_host_dsa_key.pub")
+	mldsa := keyFile(t, "ssh_host_mldsa44_ed25519_key.pub")
+	if k, err := ssh.ParsePublicKey(mldsa); err != nil || k.Type() != ssh.KeyAlgoMLDSA44Ed25519 {
+		t.Fatalf("ssh-keygen's mldsa44-ed25519 host key: %v", err)
+	}
+	unknown := ssh.Marshal(struct{ Name, Key string }{"ssh-unknown@example.com", "x"})
+	for name, c := range map[string]struct{ in, want [][]byte }{
+		"dsa first":      {[][]byte{dsa, hostKey(t, 1), mldsa}, [][]byte{hostKey(t, 1), mldsa}},
+		"unknown last":   {[][]byte{hostKey(t, 1), unknown}, [][]byte{hostKey(t, 1)}},
+		"not a key":      {[][]byte{[]byte("\x00\x00\x00\x07ssh-rsa"), hostKey(t, 2)}, [][]byte{hostKey(t, 2)}},
+		"none readable":  {[][]byte{dsa, unknown}, [][]byte{}},
+		"only the mldsa": {[][]byte{mldsa}, [][]byte{mldsa}},
+	} {
+		m := example(t)
+		m.HostKeys = c.in
+		b, err := m.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Parse(b)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !reflect.DeepEqual(got.HostKeys, c.want) {
+			t.Errorf("%s: host keys %x, want %x", name, got.HostKeys, c.want)
+		}
+	}
+}
 
 // The Zig mirror builds the message and reads the answer, held to copies
 // of this package's goldens in sudo/testdata/sudomsg, inside the Zig
@@ -314,7 +402,6 @@ func TestAMessageThatDoesNotParseStrictlyIsRefused(t *testing.T) {
 		"a short nonce":         head(func(m *Message) { m.Nonce = m.Nonce[:31] }),
 		"a long nonce":          head(func(m *Message) { m.Nonce = append(m.Nonce, 0) }),
 		"no host keys":          head(func(m *Message) { m.HostKeys = nil }),
-		"a bad key blob":        head(func(m *Message) { m.HostKeys[1] = []byte("\x00\x00\x00\x07ssh-rsa") }),
 		"no fields string":      good[:len(good)-fieldsLen(good)-4],
 		"a fields string short": good[:len(good)-1],
 		"trailing bytes":        append(bytes.Clone(good), 0),

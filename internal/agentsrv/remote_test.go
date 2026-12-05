@@ -361,7 +361,6 @@ func TestARemoteSudoMessageThatDoesNotParseStrictlyIsRefusedUnasked(t *testing.T
 	for name, msg := range map[string][]byte{
 		"a short nonce":   append(head(nonce[1:], []string{blob}), fields...),
 		"no host keys":    append(head(nonce, nil), fields...),
-		"a bad key blob":  append(head(nonce, []string{blob, "junk"}), fields...),
 		"cut short":       good[:len(good)-1],
 		"trailing bytes":  append(bytes.Clone(good), 0),
 		"argv unmarked":   withField(t, good, "argv", ""),
@@ -391,6 +390,15 @@ func TestARemoteSudoMessageThatDoesNotParseStrictlyIsRefusedUnasked(t *testing.T
 		t.Errorf("the journal lacks the reason:\n%s", h.log.String())
 	}
 	call := h.forwarded(h.server).sudoAsync(h.key(0), good)
+	h.next().reply <- answered{}
+	if err := wait(t, call.done); err == nil {
+		t.Error("a refused remote sudo was allowed")
+	}
+	// A host key blob this signer cannot read, junk or an unknown type, is
+	// skipped, not refused: the message is asked, bound to the host key it
+	// can read.
+	unknown := string(ssh.Marshal(struct{ Name, Key string }{"ssh-unknown@example.com", "x"}))
+	call = h.forwarded(h.server).sudoAsync(h.key(0), append(head(nonce, []string{"junk", blob, unknown}), fields...))
 	h.next().reply <- answered{}
 	if err := wait(t, call.done); err == nil {
 		t.Error("a refused remote sudo was allowed")

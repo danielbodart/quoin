@@ -8,6 +8,11 @@ const agent = @import("agent");
 const p256 = "ecdsa-sha2-nistp256";
 const p384 = "ecdsa-sha2-nistp384";
 const ed25519 = "ssh-ed25519";
+const mldsa44_ed25519 = "ssh-mldsa44-ed25519";
+
+/// An ssh-mldsa44-ed25519 key (draft-ietf-sshm-composite-sigs): the
+/// ML-DSA-44 public key, then the Ed25519 one.
+const composite_key_len = std.crypto.sign.mldsa.MLDSA44.PublicKey.encoded_length + 32;
 
 /// An ECDSA key type std verifies: its ssh name, its curve name, and the
 /// std scheme, whose hash is the one RFC 5656 gives the curve.
@@ -22,19 +27,29 @@ const ecdsas = [_]Ecdsa{
     .{ .kind = p384, .curve = "nistp384", .Ec = std.crypto.sign.ecdsa.EcdsaP384Sha384 },
 };
 
-/// The key types golang.org/x/crypto/ssh parses, which a host key must be
-/// for quoin-signer to read the message it is in. Not ssh-dss: x/crypto
-/// no longer parses it, and macOS leaves an unused DSA host key in
-/// /etc/ssh, which would make every remote sudo's message unreadable.
-const parsed = [_][]const u8{
-    "ssh-rsa",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "ssh-ed25519",
-    "sk-ecdsa-sha2-nistp256@openssh.com",
-    "sk-ssh-ed25519@openssh.com",
+/// The key types golang.org/x/crypto/ssh parses (v0.60.0, Go 1.27), which
+/// a host key must be for quoin-signer to read it; the gate's host keys
+/// are the same set, read by x/crypto. Not ssh-dss: x/crypto no longer
+/// parses it, and macOS leaves an unused DSA host key in /etc/ssh. A
+/// signer skips a host key it cannot read, but one it never sees cannot
+/// be the host a bind names. An ML-DSA type also has its key's exact
+/// length, which x/crypto checks.
+const parsed = [_]struct { kind: []const u8, key_len: ?usize = null }{
+    .{ .kind = "ssh-rsa" },
+    .{ .kind = "ecdsa-sha2-nistp256" },
+    .{ .kind = "ecdsa-sha2-nistp384" },
+    .{ .kind = "ecdsa-sha2-nistp521" },
+    .{ .kind = "ssh-ed25519" },
+    .{ .kind = "sk-ecdsa-sha2-nistp256@openssh.com" },
+    .{ .kind = "sk-ssh-ed25519@openssh.com" },
+    .{ .kind = mldsa44_ed25519, .key_len = composite_key_len },
+    .{ .kind = "ssh-mldsa-44", .key_len = 1312 },
+    .{ .kind = "ssh-mldsa-65", .key_len = 1952 },
+    .{ .kind = "ssh-mldsa-87", .key_len = 2592 },
 };
+
+/// The longest key blob `line` returns: an ssh-mldsa-87 one.
+pub const max_blob = 4 + "ssh-mldsa-87".len + 4 + 2592;
 
 /// The blob of an authorized_keys line, `type base64 [comment]`, decoded
 /// into `out`; null when the line is not one, its blob does not name the
@@ -43,8 +58,8 @@ pub fn line(text: []const u8, out: []u8) ?[]u8 {
     var f = std.mem.tokenizeAny(u8, text, " \t\r\n");
     const kind = f.next() orelse return null;
     const b64 = f.next() orelse return null;
-    for (parsed) |p| {
-        if (std.mem.eql(u8, p, kind)) break;
+    const p = for (parsed) |p| {
+        if (std.mem.eql(u8, p.kind, kind)) break p;
     } else return null;
     const d = std.base64.standard.Decoder;
     const n = d.calcSizeForSlice(b64) catch return null;
@@ -53,6 +68,10 @@ pub fn line(text: []const u8, out: []u8) ?[]u8 {
     var r: agent.Reader = .{ .b = out[0..n] };
     const named = r.string() orelse return null;
     if (!std.mem.eql(u8, named, kind)) return null;
+    if (p.key_len) |want| {
+        const k = r.string() orelse return null;
+        if (k.len != want or !r.done()) return null;
+    }
     return out[0..n];
 }
 
@@ -281,6 +300,25 @@ test "a key line decodes to its blob only when the blob names the line's type" {
 test "a DSA host key, which macOS leaves in /etc/ssh and x/crypto no longer parses, is no key line" {
     var out: [1024]u8 = undefined;
     try testing.expect(line("ssh-dss AAAAB3NzaC1kc3MAAACBAKuXfIEdirc6SaTeRWT+cCvJxGi7JrI4V6rilht7KbW9jDzDba7ENfuIbHOcjd06ICKMkks7ypDc4tTGCjVAfrD7tEiXL07LY8KFqsspOahy07bkw7GtIU6XGoR2TdjZBuOP6WfwdAkLoND471m201pZsK1NvMkrBOhYUISMnDy/AAAAFQC6M1G8le5X0rttO75jwUjbpt22jQAAAIEAnY0t/8bjYSZGghdLSucrBvZSoaU3eOLO9k6W9iS8UN8WGhSriiymsesZLJXaJWRQP+nF9d10DnLCMZctsy1+X6KLGUly7galg2eKjd95voBThjs9EvtRXOnOvgTdj8+OYWoyxOD380xZGwv2Q+nAtuf6m4Em4pYPin2dajExwRYAAACAKO9n+fKstoDCoLcXSZ5JPKXzKIQUJ1CXUfUSSvgp94XBKVBmm01zbVY2nXbVYhf1e6OJuPkq1XKAY1GV/pFbax6MmZ6K27qwYlwnGu+KJIbpbe4CYPNYzpf6urAPhWf6gt8q+wR0JNEId7w7ILMxg9+VAvmRtPJu9dolQpJHY5E=", &out) == null);
+}
+
+test "an ssh-mldsa44-ed25519 host key line from ssh-keygen is a key line, and one cut short or of an unknown type is not" {
+    const text = @embedFile("testdata/sudomsg/ssh_host_mldsa44_ed25519_key.pub");
+    var out: [max_blob]u8 = undefined;
+    const blob = line(text, &out).?;
+    try testing.expectEqual(@as(usize, 4 + mldsa44_ed25519.len + 4 + composite_key_len), blob.len);
+    var cut: [4096]u8 = undefined;
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    _ = words.next();
+    const b64 = words.next().?;
+    var enc: [4096]u8 = undefined;
+    var short: [4096]u8 = undefined;
+    @memcpy(short[0 .. blob.len - 1], blob[0 .. blob.len - 1]);
+    std.mem.writeInt(u32, short[4 + mldsa44_ed25519.len ..][0..4], composite_key_len - 1, .big);
+    const short_line = try std.fmt.bufPrint(&cut, "{s} {s}", .{ mldsa44_ed25519, std.base64.standard.Encoder.encode(&enc, short[0 .. blob.len - 1]) });
+    try testing.expect(line(short_line, &out) == null);
+    try testing.expect(line(try std.fmt.bufPrint(&cut, "ssh-unknown@example.com {s}", .{b64}), &out) == null);
+    try testing.expect(line(text, out[0 .. blob.len - 1]) == null);
 }
 
 test "listed keys are every line's blob, and one bad line, an rsa key or none at all is no list" {

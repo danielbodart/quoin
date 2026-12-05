@@ -215,6 +215,34 @@ func TestTheMessageNamesEveryHostKeyAndTheResolvedCommand(t *testing.T) {
 	}
 }
 
+// The host keys the message names are the ones x/crypto reads, in name
+// order: an ssh-mldsa44-ed25519 one from ssh-keygen is named, and a DSA
+// key as macOS leaves one, or a file that is no key, is skipped, as the
+// darwin plugin skips them (sudo/darwin_test.zig).
+func TestTheMessageNamesAnMLDSAHostKeyAndSkipsOnesThatDoNotParse(t *testing.T) {
+	h := newHarness(t)
+	k := agentKey(t)
+	hosts := h.remote(k)
+	for _, name := range []string{"ssh_host_dsa_key.pub", "ssh_host_mldsa44_ed25519_key.pub"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "sudo", "testdata", "sudomsg", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.write(name, string(b))
+	}
+	h.write("ssh_host_bad_key.pub", "not a key\n")
+	c := h.remoteSudo(500)
+	c.send(approval(remoteCmd("foo")))
+	got := c.readMessage().msg.HostKeys
+	if len(got) != 3 || !bytes.Equal(got[0], hosts[0].Marshal()) || !bytes.Equal(got[2], hosts[1].Marshal()) {
+		t.Fatalf("host keys %x", got)
+	}
+	if k, err := ssh.ParsePublicKey(got[1]); err != nil || k.Type() != ssh.KeyAlgoMLDSA44Ed25519 {
+		t.Errorf("the second host key is not the mldsa44-ed25519 one: %v", err)
+	}
+	h.none()
+}
+
 func TestARemoteAIsClassifiedAsALocalOne(t *testing.T) {
 	h := newHarness(t)
 	h.remote(agentKey(t))

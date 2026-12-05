@@ -337,8 +337,9 @@ fn keyLine(out: []u8, kp: Ec.KeyPair) ![]u8 {
     return std.fmt.bufPrint(out, "ecdsa-sha2-nistp256 {s} listed\n", .{std.base64.standard.Encoder.encode(&enc, b)});
 }
 
-/// The listed key, two host keys in quoin-sudo-test-host (b named after a,
-/// so name order is a then b) and an empty log.
+/// The listed key, three host keys in quoin-sudo-test-host (ecdsa,
+/// ed25519 and ssh-keygen's mldsa44-ed25519, in name order), beside a DSA
+/// key and a file that is no key, which are skipped, and an empty log.
 fn fixture() !void {
     listed_kp = Ec.KeyPair.generate(testing.io);
     other_kp = Ec.KeyPair.generate(testing.io);
@@ -352,6 +353,8 @@ fn fixture() !void {
     try writeFile(config.host_keys_dir ++ "/ssh_host_ecdsa_key.pub", try keyLine(&hb, host_kp));
     try writeFile(config.host_keys_dir ++ "/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE7wrGycGisT+fHX2DD9ohFP+IzDJOQ4cqprClYHszBR host\n");
     try writeFile(config.host_keys_dir ++ "/ssh_host_bad_key.pub", "not a key\n");
+    try writeFile(config.host_keys_dir ++ "/ssh_host_dsa_key.pub", @embedFile("testdata/sudomsg/ssh_host_dsa_key.pub"));
+    try writeFile(config.host_keys_dir ++ "/ssh_host_mldsa44_ed25519_key.pub", @embedFile("testdata/sudomsg/ssh_host_mldsa44_ed25519_key.pub"));
     try writeFile(config.host_keys_dir ++ "/other.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE7wrGycGisT+fHX2DD9ohFP+IzDJOQ4cqprClYHszBR other\n");
     try writeFile(config.log_path, "");
 }
@@ -408,11 +411,16 @@ test "an allow, presence verified, no window and no hops, signed by a listed key
     var rd: agent.Reader = .{ .b = msg };
     try testing.expectEqualStrings(sudomsg.magic, rd.string().?);
     try testing.expectEqual(@as(usize, 32), rd.string().?.len);
-    try testing.expectEqual(@as(u32, 2), rd.int().?);
+    // In name order, the DSA key and the one that is no key skipped, as
+    // the Go gate skips them (internal/sudogate's remote_test.go).
+    try testing.expectEqual(@as(u32, 3), rd.int().?);
     var first: agent.Reader = .{ .b = rd.string().? };
     try testing.expectEqualStrings("ecdsa-sha2-nistp256", first.string().?);
     var second: agent.Reader = .{ .b = rd.string().? };
     try testing.expectEqualStrings("ssh-ed25519", second.string().?);
+    var third: agent.Reader = .{ .b = rd.string().? };
+    try testing.expectEqualStrings("ssh-mldsa44-ed25519", third.string().?);
+    try testing.expectEqual(@as(usize, 1344), third.string().?.len);
     var f: agent.Reader = .{ .b = rd.string().? };
     try testing.expect(rd.done());
     // The fields in name order; the Mac has no danger catalogue, so no

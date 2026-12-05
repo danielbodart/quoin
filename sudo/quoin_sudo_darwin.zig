@@ -48,7 +48,7 @@ const config = @import("config");
 const CArray = [*c]const [*c]const u8;
 
 const max_keys = 16;
-const max_blob = 1024;
+const max_blob = sshkey.max_blob;
 const max_argv = 4096;
 
 var say_fn: c.sudo_printf_t = null;

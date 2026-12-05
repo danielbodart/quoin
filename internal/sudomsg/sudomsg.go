@@ -130,7 +130,12 @@ func lengthPrefixed(s string) string {
 }
 
 type Message struct {
-	Nonce    []byte
+	Nonce []byte
+	// HostKeys are the host's public key blobs. Parse keeps only the ones
+	// this signer reads, and skips the rest: a host key of a type it does
+	// not know (an old ssh-dss, a newer algorithm) never makes the whole
+	// message unreadable, since only a key it can read is one a bind can
+	// name.
 	HostKeys [][]byte
 	User     string
 	RunAs    string
@@ -314,8 +319,10 @@ func (m *Message) MarshalWithin(limit int) ([]byte, error) {
 }
 
 // Parse reads b strictly: the magic, a nonce of exactly NonceSize bytes,
-// at least one host key and each a public key blob, then the fields, with
-// nothing after them and no more than MaxSize in all.
+// a list of at least one host key, then the fields, with nothing after
+// them and no more than MaxSize in all. A host key blob that is not a
+// public key this signer reads is skipped, not refused; HostKeys holds the
+// others, and may be empty.
 //
 // The fields are at most MaxFields, each key at most MaxKey bytes, an
 // optional mark and then a name of lower case letters, digits and hyphens,
@@ -337,11 +344,10 @@ func Parse(b []byte) (*Message, error) {
 	if len(m.Nonce) != NonceSize || len(m.HostKeys) == 0 {
 		return nil, errMalformed
 	}
-	for _, k := range m.HostKeys {
-		if _, err := ssh.ParsePublicKey(k); err != nil {
-			return nil, fmt.Errorf("%w: a host key: %v", errMalformed, err)
-		}
-	}
+	m.HostKeys = slices.DeleteFunc(m.HostKeys, func(k []byte) bool {
+		_, err := ssh.ParsePublicKey(k)
+		return err != nil
+	})
 	if err := m.readFields(f); err != nil {
 		return nil, err
 	}
