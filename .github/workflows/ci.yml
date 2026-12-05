@@ -61,10 +61,11 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: mise run race
 
-  # The release's binaries, static, for linux amd64 and arm64
-  # (scripts/build.sh), kept as the run's artifact whether or not the commit
-  # is released: the nix job installs them through the flake for the VM
-  # tests, and the release job publishes them.
+  # The release's binaries, static, for linux amd64 and arm64, and the
+  # gate alone for darwin arm64 (scripts/build.sh), kept as the run's
+  # artifact whether or not the commit is released: the nix job installs
+  # them through the flake for the VM tests, and the release job publishes
+  # them.
   build:
     runs-on: ubuntu-latest
     steps:

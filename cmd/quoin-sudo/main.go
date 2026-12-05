@@ -8,13 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/user"
 	"strconv"
 
 	"github.com/danielbodart/quoin/internal/sudogate"
-	"github.com/danielbodart/quoin/sdnotify"
 )
 
 const usage = `quoin-sudo -- the gate for sudo with no terminal, asked through galley
@@ -23,6 +21,11 @@ const usage = `quoin-sudo -- the gate for sudo with no terminal, asked through g
         Serve the gate socket systemd passes as the fd named gate, asking
         forUser through galley, under the settings in FILE (default
         ` + defaultConfig + `).
+
+  quoin-sudo serve [-config FILE] [-socket PATH]       (macOS)
+        Serve remote sudo alone on PATH (default ` + defaultSocket + `),
+        which it makes, 0600 in a 0700 directory of its own user's. FILE
+        may set forUser and remoteKeys only.
 
   quoin-sudo check FILE
         Read FILE as serve would, and say what is wrong with it.
@@ -72,6 +75,7 @@ func main() {
 func runServe(argv []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	path := fs.String("config", defaultConfig, "the settings file")
+	p := platformFlags(fs)
 	if err := fs.Parse(argv); err != nil {
 		return err
 	}
@@ -82,9 +86,12 @@ func runServe(argv []string) error {
 	if err != nil {
 		return err
 	}
+	if err := p.check(cfg); err != nil {
+		return fmt.Errorf("%s: %w", *path, err)
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	slog.SetDefault(log)
-	gate := &sudogate.Gate{User: cfg.ForUser, Log: log, RemoteKeys: cfg.keys, Danger: cfg.Danger, Exec: cfg.Exec}
+	gate := &sudogate.Gate{User: cfg.ForUser, Log: log, RemoteKeys: cfg.keys, Danger: cfg.Danger, Exec: cfg.Exec, RemoteOnly: remoteOnly}
 	if p := cfg.Policy; p != nil {
 		u, err := user.Lookup(cfg.ForUser)
 		if err != nil {
@@ -97,17 +104,15 @@ func runServe(argv []string) error {
 		gate.Policy = &sudogate.Policy{Courier: p.Courier, AllowedSigners: p.AllowedSigners, FileName: p.FileName, Home: u.HomeDir, UID: uid}
 	}
 
-	ln, err := gateListener()
+	ln, err := p.listen()
 	if err != nil {
 		return err
 	}
-	if n := sdnotify.FromEnv(); n != nil {
-		if err := n.Ready("serving"); err != nil {
-			return err
-		}
+	if err := ready(); err != nil {
+		return err
 	}
 	log.Info("quoin-sudo serve", "config", *path, "user", cfg.ForUser, "remote_keys", len(cfg.keys), "danger", cfg.Danger,
-		"exec", cfg.Exec, "policy", cfg.Policy)
+		"exec", cfg.Exec, "policy", cfg.Policy, "remote_only", remoteOnly, "euid", os.Geteuid())
 	return gate.Serve(ln)
 }
 
@@ -117,27 +122,4 @@ func runCheck(argv []string) error {
 	}
 	_, err := loadConfig(argv[0])
 	return err
-}
-
-func gateListener() (*net.UnixListener, error) {
-	fds, err := sdnotify.Listen()
-	if err != nil {
-		return nil, err
-	}
-	for _, fd := range fds {
-		if fd.Name != "gate" {
-			continue
-		}
-		ln, err := net.FileListener(fd.File)
-		_ = fd.File.Close()
-		if err != nil {
-			return nil, fmt.Errorf("the gate socket systemd passed: %w", err)
-		}
-		ul, ok := ln.(*net.UnixListener)
-		if !ok {
-			return nil, fmt.Errorf("the gate socket systemd passed is a %T", ln)
-		}
-		return ul, nil
-	}
-	return nil, errors.New("systemd passed no socket named gate")
 }

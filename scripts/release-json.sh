@@ -28,9 +28,11 @@ if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 # The asset's GOOS-GOARCH and the Nix system it serves, and the binaries,
-# in the order they are written.
-pairs=(linux-amd64:x86_64-linux linux-arm64:aarch64-linux)
-bins=(quoin quoin-signer quoin-sudo quoin-courier fakegalley agenttamper)
+# in the order they are written: all of them on Linux, the gate alone on
+# macOS (scripts/build.sh).
+pairs=(linux-amd64:x86_64-linux linux-arm64:aarch64-linux darwin-arm64:aarch64-darwin)
+linux_bins=(quoin quoin-signer quoin-sudo quoin-courier fakegalley agenttamper)
+darwin_bins=(quoin-sudo)
 
 # A hex SHA-256 as SRI, sha256-<base64 of the 32 bytes>, without nix (the
 # release job has none): bash's printf writes each \xHH as its byte.
@@ -45,6 +47,10 @@ for ((p = 0; p < ${#pairs[@]}; p++)); do
     platform=${pairs[p]%%:*}
     system=${pairs[p]#*:}
     printf '    "%s": {\n' "$system"
+    case $platform in
+    darwin-*) bins=("${darwin_bins[@]}") ;;
+    *) bins=("${linux_bins[@]}") ;;
+    esac
     for ((b = 0; b < ${#bins[@]}; b++)); do
         name="${bins[b]}-$version-$platform"
         mapfile -t hex < <(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$sums")

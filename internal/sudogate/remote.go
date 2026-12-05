@@ -52,7 +52,7 @@ func (s *session) askRemote(a *sudoReq) {
 	case w != nil && opener(listed, w.key) != nil:
 		m.Decision, m.Presence, m.WindowKey = sudomsg.Question, sudomsg.PresenceNone, []byte(w.key)
 		listed = []ssh.PublicKey{opener(listed, w.key)}
-	case a.grantable():
+	case a.grantable() && !s.g.RemoteOnly:
 		m.Window = uint32(maxWindow / time.Second)
 	}
 	blobs := make([][]byte, len(listed))

@@ -161,14 +161,16 @@ design, written while these lived in frisket, is
   PAM, and in the `danielbodart` Cachix cache; `quoin-presence`, the
   signer's password check, built from source the same way; `nixosModules.default` (the
   signer, the sudo gate and the policy), each also on its own, and
-  `darwinModules.sudo`. Only a release tag has the Go packages: its own
+  `darwinModules.sudo`, whose gate is the package `quoin-sudo` on
+  `aarch64-darwin`. Only a release tag has the Go packages: its own
   commit, a child of the released trunk commit, adds `nix/release.json`
   (each binary's URL and hash), so trunk has none, and pinning trunk is an
   error.
 - **Binaries**: each release carries `quoin`, `quoin-signer`, `quoin-sudo`,
   `quoin-courier`, `fakegalley` and `agenttamper` for linux amd64 and arm64,
   static, built with the Go `mise.toml` pins, as
-  `<binary>-<V>-linux-<arch>`, with `SHA256SUMS`.
+  `<binary>-<V>-linux-<arch>`, and `quoin-sudo` for darwin arm64, as
+  `quoin-sudo-<V>-darwin-arm64`, with `SHA256SUMS`.
 - **Go module**: `github.com/danielbodart/quoin` at the same tag, which
   frisket and chase compile against.
 - Not shipped: Docker — the gatekeepers are only of use wired into a host

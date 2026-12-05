@@ -188,3 +188,23 @@ const schema = `{
   }
 }
 `
+
+// macOS is what a Mac's gate takes: forUser and remoteKeys alone. It has
+// no galley, so no danger catalogue, rules, policy or windows yet, and a
+// setting it would not apply is refused rather than ignored.
+func (c *config) macOS() error {
+	var set []string
+	if len(c.Danger) > 0 {
+		set = append(set, "danger")
+	}
+	if len(c.Exec) > 0 {
+		set = append(set, "exec")
+	}
+	if c.Policy != nil {
+		set = append(set, "policy")
+	}
+	if len(set) > 0 {
+		return fmt.Errorf("%s: not on macOS yet; a Mac's gate takes forUser and remoteKeys alone", strings.Join(set, ", "))
+	}
+	return nil
+}

@@ -75,7 +75,18 @@
             pkgs = nixpkgs.legacyPackages.${system};
             mk = mkRelease pkgs;
           in
-          rec {
+          if pkgs.stdenv.hostPlatform.isDarwin then rec {
+            # A Mac's release is the sudo gate alone, which darwinModules.sudo
+            # runs under launchd: its signer and courier are Linux's.
+            quoin-sudo = mk {
+              pname = "quoin-sudo";
+              inherit assets;
+              bins = [ "quoin-sudo" ];
+              mainProgram = "quoin-sudo";
+              description = "The sudo gate: a Mac's remote sudo, asked through the forwarded agent";
+            };
+            default = quoin-sudo;
+          } else rec {
             # One package, the four binaries: quoin, the person's own tool for
             # a project's policy file, and the three gatekeepers.
             quoin = mk {
@@ -125,9 +136,9 @@
         key = "github:danielbodart/quoin#nixosModules.policy";
         imports = [ (import ./nix/policy.nix self) ];
       };
-      # quoin-sudo's remote mode on a Mac, for nix-darwin: the plugin and
-      # its PAM module approve a no-tty sudo over ssh by the forwarded
-      # agent's signature, as the Linux gate's remote mode does.
+      # quoin-sudo's remote mode on a Mac, for nix-darwin: the plugin, its
+      # PAM module and the gate, under launchd, approve a no-tty sudo over
+      # ssh by the forwarded agent's signature, as on Linux.
       darwinModules.sudo = {
         key = "github:danielbodart/quoin#darwinModules.sudo";
         imports = [ (import ./nix/sudo-darwin.nix self) ];
@@ -138,13 +149,13 @@
         imports = [ self.nixosModules.signer self.nixosModules.sudo self.nixosModules.policy ];
       };
 
-      # macOS has quoin-sudo's darwin build alone: its signer, courier and
-      # gate are Linux's (TPM, /proc, systemd), and a Mac's sudo is approved
-      # from the Linux machine the person is at.
+      # macOS has quoin-sudo alone, the plugin and, on a release tag, the
+      # gate: its signer and courier are Linux's (TPM, /proc, systemd), and
+      # a Mac's sudo is approved from the Linux machine the person is at.
       packages = darwinSystems
         (system: {
           quoin-sudo-plugin = (import ./nix/sudo-zig-darwin.nix { pkgs = nixpkgs.legacyPackages.${system}; }).package;
-        }) // forAllSystems (system:
+        } // (releasePackages.${system} or { })) // forAllSystems (system:
         let pkgs = nixpkgs.legacyPackages.${system}; in
         {
           # quoin-sudo's Zig: the audit plugin, its PAM helper and the
@@ -175,6 +186,54 @@
           # The darwin Zig's unit tests, the plugin's from outside, lint and
           # fmt, on the Mac they are built for.
           sudo-zig = (import ./nix/sudo-zig-darwin.nix { pkgs = nixpkgs.legacyPackages.${system}; }).check;
+
+          # darwinModules.sudo, evaluated without nix-darwin: the options it
+          # sets are declared here as nix-darwin declares them, and a script
+          # stands in for the release's gate, so trunk can check it too.
+          darwin-module =
+            let
+              pkgs = nixpkgs.legacyPackages.${system};
+              inherit (lib) mkOption types;
+              gate = pkgs.writeShellScriptBin "quoin-sudo" "exit 0";
+              fakeSelf = self // { packages = self.packages // { ${system} = self.packages.${system} // { quoin-sudo = gate; }; }; };
+              darwin = {
+                options = {
+                  assertions = mkOption { type = types.listOf types.attrs; default = [ ]; };
+                  system.activationScripts.preActivation.text = mkOption { type = types.lines; default = ""; };
+                  environment.etc = mkOption { type = types.attrsOf (types.submodule { options.text = mkOption { type = types.lines; }; }); default = { }; };
+                  security.pam.services = mkOption { type = types.attrsOf (types.submodule { options.text = mkOption { type = types.lines; default = ""; }; }); default = { }; };
+                  security.sudo.extraConfig = mkOption { type = types.lines; default = ""; };
+                  launchd.daemons = mkOption { type = types.attrsOf (types.submodule { options.serviceConfig = mkOption { type = types.attrs; default = { }; }; }); default = { }; };
+                };
+              };
+              eval = extra: (lib.evalModules {
+                modules = [ darwin (import ./nix/sudo-darwin.nix fakeSelf) { _module.args.pkgs = pkgs; services.quoin.sudo.enable = true; } extra ];
+              }).config;
+              key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a";
+              on = eval { services.quoin.sudo.remoteKeys = [ key ]; };
+              off = eval { };
+              plugin = self.packages.${system}.quoin-sudo-plugin;
+              line = c: lib.last (lib.filter (lib.hasPrefix "Plugin quoin_audit") (lib.splitString "\n" c.environment.etc."sudo.conf".text));
+              args = on.launchd.daemons.quoin-sudo.serviceConfig.ProgramArguments;
+              refused = c: builtins.any (a: ! a.assertion) c.assertions;
+              plain = builtins.unsafeDiscardStringContext;
+              has = needle: hay: lib.hasInfix (plain needle) (plain hay);
+              wrong = builtins.filter (x: x.got != x.want) [
+                { case = "plugin line, remote"; got = line on; want = "Plugin quoin_audit ${plugin}/lib/quoin_sudo.so user=dan remote"; }
+                { case = "plugin line, off"; got = line off; want = "Plugin quoin_audit ${plugin}/lib/quoin_sudo.so user=dan"; }
+                { case = "pre-flight"; got = has "quoin-sudo-check-plugin ${plugin}/lib/quoin_sudo.so quoin_audit ${plugin}/lib/quoin_sudo_pam.so;" on.system.activationScripts.preActivation.text; want = true; }
+                { case = "gate when remote"; got = lib.take 3 args; want = [ "${gate}/bin/quoin-sudo" "serve" "-config" ]; }
+                { case = "gate's config"; got = lib.hasSuffix "-quoin-sudo-config.json" (lib.last args) && builtins.length args == 4; want = true; }
+                { case = "gate kept alive, umask 077"; got = { inherit (on.launchd.daemons.quoin-sudo.serviceConfig) KeepAlive RunAtLoad Umask StandardErrorPath; }; want = { KeepAlive = true; RunAtLoad = true; Umask = 63; StandardErrorPath = "/var/log/quoin-sudo.log"; }; }
+                { case = "no gate when off"; got = off.launchd.daemons ? quoin-sudo; want = false; }
+                { case = "PAM rule"; got = has "auth       sufficient     ${plugin}/lib/quoin_sudo_pam.so user=dan plugin=${plugin}/lib/quoin_sudo.so\n" on.security.pam.services.sudo_local.text; want = true; }
+                { case = "timestamp_type=tty"; got = refused on; want = false; }
+                { case = "timestamp_type=global"; got = refused (eval { security.sudo.extraConfig = "Defaults timestamp_type=global"; }); want = true; }
+                { case = "!tty_tickets"; got = refused (eval { security.sudo.extraConfig = "Defaults !tty_tickets"; }); want = true; }
+              ];
+            in
+            assert lib.assertMsg (wrong == [ ]) "darwinModules.sudo judged wrongly: ${builtins.toJSON wrong}";
+            pkgs.writeText "quoin-darwin-module" "ok";
         }) // forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};

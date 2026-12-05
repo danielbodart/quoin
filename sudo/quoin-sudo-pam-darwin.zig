@@ -3,11 +3,11 @@
 //! plugin=<quoin_sudo.so>`, in sudo_local, which /etc/pam.d/sudo includes
 //! first. The Linux helper's tests -- no PAM_TTY, the sudo service, the
 //! gated user -- and then, where it asks the gate whether its parent sudo
-//! checked in, it asks the plugin loaded in this same sudo whether it armed
-//! for it. Success skips the password; anything else is PAM_IGNORE, and the
-//! stack goes on as stock. The plugin, armed, still has every command
-//! answered in accept, a person's presence verified on the signer's
-//! machine, so a skip here is never an approval.
+//! checked in, it asks the plugin loaded in this same sudo whether the gate
+//! took its remote check-in. Success skips the password; anything else is
+//! PAM_IGNORE, and the stack goes on as stock. The gate still answers every
+//! command in accept, a person's presence verified on the signer's machine,
+//! so a skip here is never an approval.
 
 const std = @import("std");
 const c = @import("abi").c;

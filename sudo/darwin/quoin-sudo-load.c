@@ -1,11 +1,12 @@
-/* quoin-sudo-load PLUGIN SYMBOL PAM_MODULE KEYS: the loads of the darwin
+/* quoin-sudo-load PLUGIN SYMBOL PAM_MODULE: the loads of the darwin
  * pre-flight (quoin-sudo-check-plugin-darwin.zig), in C because they must
  * run in an arm64e process, as Apple's sudo is one, and Zig cannot build
  * arm64e. Loads the plugin with every symbol bound, checks SYMBOL is an
  * audit plugin of sudo's API major with open, accept and close, and that a
  * sudo it cannot arm for -- a terminal's, another user's, remote off -- is
- * opened, not armed and accepted, wherever this runs (an activation over
- * ssh is under sshd-session too). Then loads the PAM module, which must
+ * opened, not armed and accepted, with no gate asked, wherever this runs
+ * (an activation over ssh is under sshd-session too). Then loads the PAM
+ * module, which must
  * export pam_sm_authenticate and pam_sm_setcred and ignore a call with no
  * handle. Exits 1 with the first failure on stderr. */
 #include <dlfcn.h>
@@ -21,7 +22,7 @@ static int fail(const char *what, const char *detail) {
 static int quiet(int type, const char *fmt, ...) { (void)type; (void)fmt; return 0; }
 
 int main(int argc, char **argv) {
-  if (argc != 5) return fail("usage: quoin-sudo-load PLUGIN SYMBOL PAM_MODULE KEYS", NULL);
+  if (argc != 4) return fail("usage: quoin-sudo-load PLUGIN SYMBOL PAM_MODULE", NULL);
   /* sudo has Apple's libpam loaded; the plugin and the PAM module bind PAM
    * from it, so this loads it first, as sudo has. */
   if (!dlopen("/usr/lib/libpam.2.dylib", RTLD_NOW | RTLD_GLOBAL)) return fail("cannot load Apple's libpam", dlerror());
@@ -35,10 +36,8 @@ int main(int argc, char **argv) {
   int (*armed)(void) = (int (*)(void))dlsym(lib, "quoin_sudo_armed");
   if (!armed) return fail("the plugin does not export quoin_sudo_armed", NULL);
 
-  char keys[1100];
-  snprintf(keys, sizeof keys, "keys=%s", argv[4]);
-  char *on[] = { "user=dan", "remote", keys, NULL };
-  char *off[] = { "user=dan", keys, NULL };
+  char *on[] = { "user=dan", "remote", NULL };
+  char *off[] = { "user=dan", NULL };
   char *sudo_argv[] = { "sudo", "/usr/bin/true", NULL };
   char *envp[] = { "PATH=/usr/bin:/bin", "SSH_AUTH_SOCK=/nonexistent/agent", NULL };
   char *info[] = { "command=/usr/bin/true", "runas_user=root", NULL };

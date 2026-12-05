@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,6 +139,15 @@ func newHarness(t *testing.T) *harness {
 		}
 	}()
 	return h
+}
+
+// needsHangUpWatch skips a test of what galley's hang-up watch ends, which
+// is Linux's: the Mac's gate waits on no person and no courier.
+func needsHangUpWatch(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("galley's hang-up watch is Linux's")
+	}
 }
 
 // stayedFor waits until the gate has called stayed n times in all.
@@ -485,6 +495,7 @@ func TestCancelAndNobodyAreRefusals(t *testing.T) {
 }
 
 func TestHangUpWithdrawsTheRowAndEndsTheCheckIn(t *testing.T) {
+	needsHangUpWatch(t)
 	h := newHarness(t)
 	c := h.sudo(500)
 	c.send(approval(restart(claude(100), "foo")))

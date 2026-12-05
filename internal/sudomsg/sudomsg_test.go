@@ -107,12 +107,8 @@ func TestTheMessageEncodesToTheGoldenBytesAndParsesBackFieldForField(t *testing.
 	}
 }
 
-// zigCopies are the goldens the Zig mirror holds itself to.
-var zigCopies = []string{"message.bin", "message-dialog.bin", "message-mldsa-host.bin", "answer.bin", "answer-cases.bin", "mldsa-signature.bin"}
-
 // compositeHostKey is the ssh-mldsa44-ed25519 key whose ML-DSA-44 seed is
-// 32 bytes of seed and whose Ed25519 seed is 32 bytes of seed+1, as the
-// Zig mirror derives it.
+// 32 bytes of seed and whose Ed25519 seed is 32 bytes of seed+1.
 func compositeHostKey(t testing.TB, seed byte) []byte {
 	t.Helper()
 	raw := slices.Concat(bytes.Repeat([]byte{seed}, 32), bytes.Repeat([]byte{seed + 1}, 32))
@@ -145,11 +141,11 @@ func TestAMessageNamingAnMLDSAHostKeyIsGoldenAndReadsBack(t *testing.T) {
 	}
 }
 
-// keyFile is the blob of an OpenSSH .pub file in sudo/testdata/sudomsg,
-// whatever its type.
+// keyFile is the blob of an OpenSSH .pub file in testdata, whatever its
+// type.
 func keyFile(t *testing.T, name string) []byte {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join("..", "..", "sudo", "testdata", "sudomsg", name))
+	text, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,26 +189,6 @@ func TestAHostKeyTheSignerCannotReadIsSkippedNotRefused(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got.HostKeys, c.want) {
 			t.Errorf("%s: host keys %x, want %x", name, got.HostKeys, c.want)
-		}
-	}
-}
-
-// The Zig mirror builds the message and reads the answer, held to copies
-// of this package's goldens in sudo/testdata/sudomsg, inside the Zig
-// package's root where its tests can embed them. Each copy is this one,
-// byte for byte.
-func TestTheZigCopiesOfTheGoldensAreThisPackages(t *testing.T) {
-	for _, name := range zigCopies {
-		ours, err := os.ReadFile(filepath.Join("testdata", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		zigs, err := os.ReadFile(filepath.Join("..", "..", "sudo", "testdata", "sudomsg", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(ours, zigs) {
-			t.Errorf("sudo/testdata/sudomsg/%s is not internal/sudomsg/testdata/%s: copy it", name, name)
 		}
 	}
 }

@@ -34,8 +34,8 @@ func compositeSigner(t *testing.T) ssh.Signer {
 // deterministic variant: M' is the prefix, the label, a zero context
 // length and SHA-512 of message; the ML-DSA-44 signature of M' under the
 // label as its context, then the Ed25519 signature of M'. x/crypto signs
-// hedged, so this is built here, from compositeSigner's seeds, for the Zig
-// mirror to make byte for byte.
+// hedged, so this is built here, from compositeSigner's seeds, to make a
+// golden that does not change from run to run.
 func compositeDeterministic(t *testing.T, message []byte) []byte {
 	t.Helper()
 	const label = "COMPSIG-MLDSA44-Ed25519-SHA512"

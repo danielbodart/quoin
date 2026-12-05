@@ -107,9 +107,9 @@ func (a *sudoReq) words() []string {
 }
 
 // rule is the exec rule that decides a, the project's merged over the
-// host's, if one does.
+// host's, if one does. A RemoteOnly gate reads no rules.
 func (g *Gate) rule(ctx context.Context, a *sudoReq) (*ruled, bool) {
-	if !a.ruleable() {
+	if g.RemoteOnly || !a.ruleable() {
 		return nil, false
 	}
 	rules, source, root := g.exec, map[string]bool(nil), ""

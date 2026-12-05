@@ -1,5 +1,5 @@
-// Package grant holds the signer's grants, in memory, on CLOCK_BOOTTIME so
-// that a suspend counts against them.
+// Package grant holds the signer's grants, in memory, on a clock that
+// counts a suspend against them.
 package grant
 
 import (
@@ -37,10 +37,11 @@ func newWithClock(now func() time.Duration) *Grants {
 	return &Grants{now: now, until: map[Key]time.Duration{}, changed: make(chan struct{})}
 }
 
-// Now is CLOCK_BOOTTIME, the clock until is read on.
+// Now is the clock until is read on: one that counts a suspend,
+// CLOCK_BOOTTIME on Linux and CLOCK_MONOTONIC on macOS (nowClock).
 func Now() time.Duration {
 	var ts unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
+	if err := unix.ClockGettime(nowClock, &ts); err != nil {
 		panic(err)
 	}
 	return time.Duration(ts.Nano())

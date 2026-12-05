@@ -8,10 +8,11 @@
 #
 # Each DIR is searched for <os>-<arch>/<binary>, as scripts/build.sh lays
 # dist/ out, or as actions/download-artifact unpacks the build job's
-# artifact. Every binary of every platform must be found exactly once, and
+# artifact. Linux has every binary; darwin-arm64 has quoin-sudo alone. Every
+# binary of every platform must be found exactly once, and
 # each of the four quoin binaries this machine can run must say it is
 # VERSION, so a release never carries a binary stamped with another version
-# than its tag; the other platform's must at least contain VERSION's bytes,
+# than its tag; another platform's must at least contain VERSION's bytes,
 # which -X main.version put there. (The test tools, fakegalley and
 # agenttamper, have no version to stamp; they come from the same build.)
 set -euo pipefail
@@ -33,9 +34,17 @@ if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 # As scripts/build.sh and scripts/release-json.sh name them.
-platforms=(linux-amd64 linux-arm64)
+platforms=(linux-amd64 linux-arm64 darwin-arm64)
 stamped=(quoin quoin-signer quoin-sudo quoin-courier)
 tools=(fakegalley agenttamper)
+
+# The binaries a platform has: macOS has the gate alone.
+binaries() {
+    case $1 in
+    darwin-*) echo quoin-sudo ;;
+    *) echo "${stamped[*]} ${tools[*]}" ;;
+    esac
+}
 
 host_arch=$(uname -m)
 case $host_arch in
@@ -48,7 +57,7 @@ mkdir -p "$out"
 names=()
 checked=false
 for platform in "${platforms[@]}"; do
-    for bin in "${stamped[@]}" "${tools[@]}"; do
+    for bin in $(binaries "$platform"); do
         found=()
         while IFS= read -r -d '' f; do found+=("$f"); done \
             < <(find "${dirs[@]}" -type f -path "*/$platform/$bin" -print0)

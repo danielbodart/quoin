@@ -251,11 +251,12 @@ pub fn parentPid() u32 {
     return @intCast(if (darwin) std.c.getppid() else std.os.linux.getppid());
 }
 
-test "the walk starts at the given pid and follows the ppids" {
+test "the walk starts at the given pid and follows the ppids, the parent's command line read" {
     var links: [max_links]Link = undefined;
     const n = walk(parentPid(), &links);
     try testing.expect(n >= 1);
     try testing.expectEqual(parentPid(), links[0].pid);
+    try testing.expect(links[0].cmdline().len > 0);
     for (links[1..n], links[0 .. n - 1]) |l, child| try testing.expectEqual(child.ppid, l.pid);
 }
 

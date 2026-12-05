@@ -1,5 +1,5 @@
-# quoin-sudo's Zig for macOS: the plugin doing the gate's remote half in
-# sudo's process, its PAM module, the pre-flight, and the pre-flight's
+# quoin-sudo's Zig for macOS: the plugin, which asks the launchd gate
+# about a remote sudo, its PAM module, the pre-flight, and the pre-flight's
 # arm64e loader. Apple ships sudo without its headers, so sudo_plugin.h is
 # taken from the release Apple builds from, 1.9.13p2; the API major is what
 # sudo checks, and the pre-flight checks it again on the host.
@@ -21,13 +21,17 @@ let
     tar -xzf ${sudoSrc} -C $out --strip-components=2 sudo-1.9.13p2/include/sudo_plugin.h
   '';
 
+  # The plugin is Linux's own quoin_sudo.zig, built for remote mode alone.
   sources = map (f: root + "/${f}") [
-    "abi.zig" "fd_darwin.zig" "chain.zig" "agent.zig" "ids.zig" "args.zig" "sshkey.zig" "sudomsg.zig"
-    "quoin_sudo_darwin.zig" "quoin-sudo-pam-darwin.zig" "quoin-sudo-check-plugin-darwin.zig"
-    "lint.zig" "darwin_test.zig" "testdata/sudomsg"
+    "abi.zig" "fd_darwin.zig" "chain.zig" "agent.zig" "ids.zig" "args.zig" "wire.zig" "pam.zig"
+    "quoin_sudo.zig" "quoin-sudo-pam-darwin.zig" "quoin-sudo-check-plugin-darwin.zig"
+    "lint.zig" "remote_test.zig" "testdata/wire"
   ];
 
-  zigBuild = { pname, steps, flags ? "", postInstall ? "", dontStrip ? false }:
+  # minish, for remote_test.zig's property tests: Linux's fetch.
+  zigDeps = (import ./sudo-zig.nix { inherit pkgs; }).deps;
+
+  zigBuild = { pname, steps, flags ? "", postInstall ? "", dontStrip ? false, deps ? false }:
     pkgs.stdenv.mkDerivation {
       inherit pname postInstall dontStrip;
       version = "0";
@@ -39,6 +43,9 @@ let
       dontUseZigBuild = true;
       doCheck = false;
       disallowedReferences = [ zig ];
+      postConfigure = lib.optionalString deps ''
+        ln -s ${zigDeps} "$ZIG_GLOBAL_CACHE_DIR/p"
+      '';
       installPhase = ''
         runHook preInstall
         mkdir -p $out
@@ -73,5 +80,7 @@ in
   check = zigBuild {
     pname = "quoin-sudo-zig-check-darwin";
     steps = "test lint fmt";
+    flags = "-Ddev=true";
+    deps = true;
   };
 }

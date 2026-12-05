@@ -296,11 +296,10 @@ func checkCases(t testing.TB) []checkCase {
 	return cases
 }
 
-// The Zig mirror reads the answer and checks it as the gate does, held to
-// these cases through testdata/answer-cases.bin: a list of cases, each the
-// name, the decision, presence, window and window key that replace
-// example's, the key that signed, the answer, and a byte, 0 when the answer
-// does not parse, 1 when it is not accepted, 2 when it is.
+// The cases are golden too, in testdata/answer-cases.bin: a list of
+// cases, each the name, the decision, presence, window and window key that
+// replace example's, the key that signed, the answer, and a byte, 0 when
+// the answer does not parse, 1 when it is not accepted, 2 when it is.
 func TestTheGateTakesOnlyAnAnswerThatAllowsWhatTheMessageAsked(t *testing.T) {
 	var recs [][]byte
 	for _, c := range checkCases(t) {

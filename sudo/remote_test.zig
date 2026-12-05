@@ -9,6 +9,8 @@ const plugin = @import("plugin");
 const c = @import("abi").c;
 const agent = @import("agent");
 const fd = @import("fd");
+const id_calls = @import("ids").Libc;
+const builtin = @import("builtin");
 const testing = std.testing;
 
 const gate_path = "quoin-sudo-test-remote-gate.sock";
@@ -19,18 +21,33 @@ const agent_name = "quoin-sudo-test-agent.sock";
 var said: [8]struct { buf: [600]u8, len: usize } = undefined;
 var said_n: usize = 0;
 
-fn printf(kind: c_int, noalias fmt: [*c]const u8, ...) callconv(.c) c_int {
+/// sudo_printf_t: its format is restrict in Linux's sudo_plugin.h and not
+/// in 1.9.13p2's, which the darwin build has.
+const printf = if (builtin.os.tag == .macos) printfPlain else printfRestrict;
+
+fn printfRestrict(kind: c_int, noalias fmt: [*c]const u8, ...) callconv(.c) c_int {
     _ = .{ kind, fmt };
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
-    const s = std.mem.span(@cVaArg(&ap, [*:0]const u8));
+    keep(std.mem.span(@cVaArg(&ap, [*:0]const u8)));
+    return 0;
+}
+
+fn printfPlain(kind: c_int, fmt: [*c]const u8, ...) callconv(.c) c_int {
+    _ = .{ kind, fmt };
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    keep(std.mem.span(@cVaArg(&ap, [*:0]const u8)));
+    return 0;
+}
+
+fn keep(s: []const u8) void {
     if (said_n < said.len) {
         const n = @min(s.len, said[said_n].buf.len);
         @memcpy(said[said_n].buf[0..n], s[0..n]);
         said[said_n].len = n;
         said_n += 1;
     }
-    return 0;
 }
 
 fn saidLine(i: usize) []const u8 {
@@ -66,11 +83,11 @@ fn me() !Me {
     for (group_buf[0..@intCast(n)], 0..) |g, i| {
         len += (try std.fmt.bufPrint(groups_text[len..], "{s}{d}", .{ if (i > 0) "," else "", g })).len;
     }
-    const uid = std.os.linux.getuid();
+    const uid = c.getuid();
     return .{
         .user = z(0, "user=tester{d}", .{uid}),
         .uid = z(1, "uid={d}", .{uid}),
-        .gid = z(2, "gid={d}", .{std.os.linux.getgid()}),
+        .gid = z(2, "gid={d}", .{c.getgid()}),
         .groups = z(3, "groups={s}", .{groups_text[0..len]}),
         .option = z(4, "user=tester{d}", .{uid}),
     };
@@ -264,15 +281,17 @@ fn answerReply(w: *Wire) []const u8 {
 }
 
 const Ids = struct {
-    uid: [3]c.uid_t = undefined,
-    gid: [3]c.gid_t = undefined,
+    uid: [3]u32 = undefined,
+    gid: [3]u32 = undefined,
     groups: [64]c.gid_t = undefined,
     n: c_int = 0,
 
+    /// ids.zig's reads, which macOS, with no getresuid, takes from
+    /// getuid, geteuid and the saved id as ids.zig does.
     fn now() Ids {
         var i: Ids = .{};
-        _ = c.getresuid(&i.uid[0], &i.uid[1], &i.uid[2]);
-        _ = c.getresgid(&i.gid[0], &i.gid[1], &i.gid[2]);
+        _ = id_calls.getresuid(&i.uid);
+        _ = id_calls.getresgid(&i.gid);
         i.n = c.getgroups(i.groups.len, &i.groups);
         return i;
     }
@@ -286,7 +305,8 @@ const Ids = struct {
 
 fn openFds(buf: *[64]i32) ![]i32 {
     const io = testing.io;
-    var dir = try std.Io.Dir.openDirAbsolute(io, "/proc/self/fd", .{ .iterate = true });
+    const fds = if (builtin.os.tag == .macos) "/dev/fd" else "/proc/self/fd";
+    var dir = try std.Io.Dir.openDirAbsolute(io, fds, .{ .iterate = true });
     defer dir.close(io);
     var n: usize = 0;
     var it = dir.iterate();
@@ -432,9 +452,9 @@ test "a yes or garbage after the 'S' is the gate's answer" {
 }
 
 test "a drop that fails refuses before the agent is asked" {
-    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    if (c.geteuid() == 0) return error.SkipZigTest;
     var mw: Wire = .{};
-    const r = try run(&.{ "Y\x00\x00", mReply(&mw, &.{"key-b"}) }, null, z(6, "groups={d}", .{std.os.linux.getgid() +% 12345}));
+    const r = try run(&.{ "Y\x00\x00", mReply(&mw, &.{"key-b"}) }, null, z(6, "groups={d}", .{c.getgid() +% 12345}));
     try testing.expectEqual(@as(c_int, 0), r.rc);
     try testing.expectEqualStrings("cannot drop to the invoking user", std.mem.span(r.errstr));
     try testing.expectEqual(@as(usize, 2), r.gate.n);

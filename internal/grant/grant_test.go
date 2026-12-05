@@ -61,11 +61,11 @@ func TestAGrantDoesNotSurviveASuspendLongerThanItsTime(t *testing.T) {
 		t.Error("the grant survived a two-hour suspend")
 	}
 	var before, after unix.Timespec
-	unix.ClockGettime(unix.CLOCK_BOOTTIME, &before)
+	unix.ClockGettime(nowClock, &before)
 	now := Now()
-	unix.ClockGettime(unix.CLOCK_BOOTTIME, &after)
+	unix.ClockGettime(nowClock, &after)
 	if now < time.Duration(before.Nano()) || now > time.Duration(after.Nano()) {
-		t.Errorf("Now is %v, not between CLOCK_BOOTTIME's %v and %v", now, before.Nano(), after.Nano())
+		t.Errorf("Now is %v, not between the clock's %v and %v", now, before.Nano(), after.Nano())
 	}
 }
 

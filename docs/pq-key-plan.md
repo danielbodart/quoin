@@ -64,14 +64,13 @@ halves. A key line is about 1,860 bytes.
 ## Built
 
 1. go.mod: x/crypto v0.60.0 and Go 1.27.
-2. Zig 0.16 for `sudo/`. Its std has ML-DSA-44
-   (`std.crypto.sign.mldsa.MLDSA44`).
-3. Host keys: the gate, the Mac plugin and the signer read
-   `ssh-mldsa44-ed25519` host keys. Each skips a host key that it does not
-   read. A bad host key never makes a remote sudo unreadable.
-4. Remote keys: the Go gate and the Mac plugin verify
-   `ssh-mldsa44-ed25519` answers. Golden tests hold Go and Zig to the
-   same bytes.
+2. Zig 0.16 for `sudo/`.
+3. Host keys: the gate and the signer read `ssh-mldsa44-ed25519` host
+   keys. Each skips a host key that it does not read. A bad host key never
+   makes a remote sudo unreadable.
+4. Remote keys: the Go gate verifies `ssh-mldsa44-ed25519` answers, on
+   Linux and on a Mac. A Mac runs the same Go gate under launchd
+   ([sudo.md](sudo.md#macos)), so no Zig verifies a signature.
 
 ## Design of the sealed key (not built)
 
@@ -119,8 +118,11 @@ This plan does not use one.
 ## Confirmed
 
 - OpenSSH 10.6p2 (nixpkgs) makes `ssh-mldsa44-ed25519` keys. An
-  `ssh-keygen -Y sign` signature verifies in Go (x/crypto) and in Zig. A
-  Go SSHSIG verifies with `ssh-keygen -Y verify`.
+  `ssh-keygen -Y sign` signature verifies in Go (x/crypto). A Go SSHSIG
+  verifies with `ssh-keygen -Y verify`.
+- The darwin Zig builds with Zig 0.16 on the Mac (macOS 15.7, Apple
+  silicon), `proc_pidpath` without `libproc.h` included, and its tests
+  pass there.
 - GitHub refuses ML-DSA keys for authentication and for commit
   signatures (2026-12-05).
 
@@ -128,5 +130,5 @@ This plan does not use one.
 
 - Which `sshd` releases accept `ssh-mldsa44-ed25519` user keys for login.
   A server that does not, refuses the key; ssh then tries the next key.
-- The Mac plugin on a real Mac: its Zig is compiled for aarch64-macos,
-  but its tests run only on a Mac.
+- The Mac's gate and plugin in a real sudo: that needs a switch of the
+  Mac, which needs the user's sudo.

@@ -47,9 +47,8 @@ import (
 
 // RemoteKeyTypes are the key types a remote sudo's answer may be signed
 // with, the gate's remoteKeys: the TPM's P-256 and P-384, Ed25519, and the
-// post-quantum ssh-mldsa44-ed25519. The darwin plugin verifies the same
-// four (sudo/sshkey.zig's listable), so a key that works on Linux works
-// on a Mac.
+// post-quantum ssh-mldsa44-ed25519. A Mac's gate is this same code, so a
+// key that works on Linux works on a Mac.
 var RemoteKeyTypes = []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519}
 
 const (

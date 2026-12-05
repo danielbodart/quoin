@@ -1,7 +1,15 @@
 //! quoin-sudo's Zig: install, presence, test, lint, fmt and analyze steps.
 const std = @import("std");
+const builtin = @import("builtin");
+
+/// The uid the tests run as, which their test gate has: the build host's.
+fn hostUid() u32 {
+    return if (builtin.os.tag == .macos) std.c.getuid() else std.os.linux.getuid();
+}
 
 const gate_path = "/run/quoin-sudo/gate.sock";
+/// The launchd gate's socket, which it makes itself, root's alone.
+const darwin_gate_path = "/var/run/quoin-sudo/gate.sock";
 const gate_uid = 0;
 
 pub fn build(b: *std.Build) void {
@@ -13,7 +21,7 @@ pub fn build(b: *std.Build) void {
     const log_ids = b.option(bool, "log-ids", "Build a plugin that prints its ids before the drop and after the restore") orelse false;
     const oracle = b.option([]const u8, "oracle", "sudo's parse_args built as a test oracle (sudo/oracle)");
 
-    if (target.result.os.tag == .macos) return darwin(b, target, optimize);
+    if (target.result.os.tag == .macos) return darwin(b, target, optimize, dev);
 
     const install = b.getInstallStep();
     if (sudo_version) |v| {
@@ -36,17 +44,13 @@ pub fn build(b: *std.Build) void {
     } else if (oracle == null) {
         test_step.dependOn(&b.addFail("needs -Doracle=PATH, sudo's parse_args built as a test oracle").step);
     } else if (b.lazyDependency("minish", .{ .target = target, .optimize = optimize })) |minish| {
-        const uid = std.os.linux.getuid();
+        const uid = hostUid();
         const cfg = config(b, "quoin-sudo-test-gate.sock", uid, .stock, "test");
         for ([_][]const u8{ "fd", "wire", "chain", "agent", "ids" }) |name| {
             const m = modules(b, target, optimize);
             const t = b.addTest(.{ .name = name, .root_module = m.get(name) });
             test_step.dependOn(&b.addRunArtifact(t).step);
         }
-        // The darwin plugin's message, whose goldens are Go's: tested here
-        // too, where the Go side and the VM tests are.
-        const sudomsg = b.createModule(.{ .root_source_file = b.path("sudomsg.zig"), .target = target, .optimize = optimize });
-        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "sudomsg", .root_module = sudomsg })).step);
         const pam_cfg = config(b, "quoin-sudo-test-pam.sock", uid, .stock, "test");
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "pam", .root_module = pamHelper(b, target, optimize, pam_cfg, false).root_module })).step);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "presence", .root_module = presence(b, target, optimize, false).root_module })).step);
@@ -91,23 +95,7 @@ pub fn build(b: *std.Build) void {
 
         const remote_cfg = config(b, "quoin-sudo-test-remote-gate.sock", uid, .remote, "test");
         const rm = modules(b, target, optimize);
-        const rt = b.addTest(.{
-            .name = "remote",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("remote_test.zig"),
-                .target = target,
-                .optimize = optimize,
-                .link_libc = true,
-                .imports = &.{
-                    .{ .name = "minish", .module = minish.module("minish") },
-                    .{ .name = "plugin", .module = plugin(b, target, optimize, rm, remote_cfg, false).root_module },
-                    .{ .name = "abi", .module = rm.abi },
-                    .{ .name = "agent", .module = rm.agent },
-                    .{ .name = "fd", .module = rm.fd },
-                },
-            }),
-        });
-        test_step.dependOn(&b.addRunArtifact(rt).step);
+        test_step.dependOn(&b.addRunArtifact(remoteTest(b, target, optimize, rm, minish, plugin(b, target, optimize, rm, remote_cfg, false))).step);
 
         checkPluginCases(b, target, optimize, test_step);
     }
@@ -166,6 +154,7 @@ fn config(b: *std.Build, path: []const u8, uid: u32, kind: Build, sudo_version: 
     const opts = b.addOptions();
     opts.addOption([]const u8, "gate_path", path);
     opts.addOption(u32, "gate_uid", uid);
+    opts.addOption(bool, "local", true);
     opts.addOption(bool, "misread_mode", kind == .misread);
     opts.addOption(bool, "force_remote", kind == .remote);
     opts.addOption(bool, "log_ids", kind == .log_ids);
@@ -253,6 +242,28 @@ fn plugin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
                 .{ .name = "args", .module = m.args },
                 .{ .name = "pam", .module = m.pam },
                 .{ .name = "config", .module = cfg },
+            },
+        }),
+    });
+}
+
+/// remote_test.zig against `lib`, a plugin built to take every agent for a
+/// forwarder's: the same test on Linux and macOS.
+fn remoteTest(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, m: Modules, minish: *std.Build.Dependency, lib: *std.Build.Step.Compile) *std.Build.Step.Compile {
+    return b.addTest(.{
+        .name = "remote",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("remote_test.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "minish", .module = minish.module("minish") },
+                .{ .name = "plugin", .module = lib.root_module },
+                .{ .name = "abi", .module = m.abi },
+                .{ .name = "agent", .module = m.agent },
+                .{ .name = "fd", .module = m.fd },
+                .{ .name = "ids", .module = m.ids },
             },
         }),
     });
@@ -349,22 +360,22 @@ fn checkPluginCases(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     }
 }
 
-/// macOS: the plugin doing the gate's remote half itself, its PAM module,
-/// and the pre-flight that runs at activation. -Dsudo-include=DIR names
-/// sudo_plugin.h's directory (Apple ships none); -Dloader=PATH the arm64e
-/// quoin-sudo-load the pre-flight runs, built apart with clang.
-fn darwin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+/// macOS: the same plugin, quoin_sudo.zig, for remote mode alone, asking
+/// the launchd gate; its PAM module; and the pre-flight that runs at
+/// activation. -Dsudo-include=DIR names sudo_plugin.h's directory (Apple
+/// ships none); -Dloader=PATH the arm64e quoin-sudo-load the pre-flight
+/// runs, built apart with clang.
+fn darwin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, dev: bool) void {
     const include = b.option([]const u8, "sudo-include", "The directory of sudo_plugin.h");
     const pam_dir = b.option([]const u8, "pam", "An OpenPAM prefix to compile against (include/) and test with (lib/); without it, the SDK's");
     const loader = b.option([]const u8, "loader", "The arm64e quoin-sudo-load the pre-flight runs") orelse "quoin-sudo-load";
     const install = b.getInstallStep();
-    const cfg = darwinConfig(b, false, "/var/log/quoin-sudo.log", "/etc/ssh", loader);
+    const cfg = darwinConfig(b, darwin_gate_path, gate_uid, false, loader);
     // What is installed binds PAM where sudo does, from the libpam already
     // in sudo's process: linking a libpam of its own would put a second
     // one beside Apple's, whose handles it cannot read.
     const m = darwinModules(b, target, optimize, include, pam_dir, false);
-    const t = darwinModules(b, target, optimize, include, pam_dir, true);
-    const plugin_lib = darwinPlugin(b, target, optimize, m, cfg, true);
+    const plugin_lib = undefinedAllowed(plugin(b, target, optimize, m, cfg, true));
     install.dependOn(&b.addInstallFileWithDir(plugin_lib.getEmittedBin(), .lib, "quoin_sudo.so").step);
     const pam_lib = darwinPam(b, target, optimize, m, true);
     install.dependOn(&b.addInstallFileWithDir(pam_lib.getEmittedBin(), .lib, "quoin_sudo_pam.so").step);
@@ -376,34 +387,25 @@ fn darwin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
             .optimize = optimize,
             .link_libc = true,
             .strip = true,
-            .imports = &.{ .{ .name = "config", .module = cfg }, .{ .name = "sshkey", .module = m.sshkey } },
+            .imports = &.{.{ .name = "config", .module = cfg }},
         }),
     }));
 
     const test_step = b.step("test", "Run the darwin unit tests and the plugin's");
-    for ([_]*std.Build.Module{ t.fd, t.chain, t.agent, t.ids, t.sshkey, t.sudomsg }) |mod| {
+    const t = darwinModules(b, target, optimize, include, pam_dir, true);
+    for ([_]*std.Build.Module{ t.fd, t.wire, t.chain, t.agent, t.ids }) |mod| {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     }
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = darwinPam(b, target, optimize, t, false).root_module })).step);
-    const test_cfg = darwinConfig(b, true, "quoin-sudo-test.log", "quoin-sudo-test-host", loader);
-    const pt = b.addTest(.{
-        .name = "darwin",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("darwin_test.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .imports = &.{
-                .{ .name = "plugin", .module = darwinPlugin(b, target, optimize, t, test_cfg, false).root_module },
-                .{ .name = "abi", .module = t.abi },
-                .{ .name = "agent", .module = t.agent },
-                .{ .name = "fd", .module = t.fd },
-                .{ .name = "sudomsg", .module = t.sudomsg },
-                .{ .name = "config", .module = test_cfg },
-            },
-        }),
-    });
-    test_step.dependOn(&b.addRunArtifact(pt).step);
+    // The plugin from outside, against a test gate and agent, as on Linux:
+    // remote_test.zig, which needs minish.
+    if (!dev) {
+        test_step.dependOn(&b.addFail("needs -Ddev=true").step);
+    } else if (b.lazyDependency("minish", .{ .target = target, .optimize = optimize })) |minish| {
+        const remote_cfg = darwinConfig(b, "quoin-sudo-test-remote-gate.sock", hostUid(), true, loader);
+        const rm = darwinModules(b, target, optimize, include, pam_dir, true);
+        test_step.dependOn(&b.addRunArtifact(remoteTest(b, target, optimize, rm, minish, plugin(b, target, optimize, rm, remote_cfg, false))).step);
+    }
 
     const lint_step = b.step("lint", "Run lint.zig over the package");
     const lint = b.addExecutable(.{
@@ -421,27 +423,21 @@ fn darwin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     fmt_step.dependOn(&b.addFmt(.{ .check = true, .paths = &.{"."} }).step);
 }
 
-fn darwinConfig(b: *std.Build, force_remote: bool, log_path: []const u8, host_keys_dir: []const u8, loader: []const u8) *std.Build.Module {
+/// The plugin's config on macOS: no local mode, and the loader the
+/// pre-flight runs.
+fn darwinConfig(b: *std.Build, path: []const u8, uid: u32, force_remote: bool, loader: []const u8) *std.Build.Module {
     const opts = b.addOptions();
+    opts.addOption([]const u8, "gate_path", path);
+    opts.addOption(u32, "gate_uid", uid);
+    opts.addOption(bool, "local", false);
+    opts.addOption(bool, "misread_mode", false);
     opts.addOption(bool, "force_remote", force_remote);
-    opts.addOption([]const u8, "log_path", log_path);
-    opts.addOption([]const u8, "host_keys_dir", host_keys_dir);
+    opts.addOption(bool, "log_ids", false);
     opts.addOption([]const u8, "loader", loader);
     return opts.createModule();
 }
 
-const DarwinModules = struct {
-    abi: *std.Build.Module,
-    fd: *std.Build.Module,
-    chain: *std.Build.Module,
-    agent: *std.Build.Module,
-    ids: *std.Build.Module,
-    args: *std.Build.Module,
-    sshkey: *std.Build.Module,
-    sudomsg: *std.Build.Module,
-};
-
-fn darwinModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, include: ?[]const u8, pam_dir: ?[]const u8, link_pam: bool) DarwinModules {
+fn darwinModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, include: ?[]const u8, pam_dir: ?[]const u8, link_pam: bool) Modules {
     const abi = b.createModule(.{ .root_source_file = b.path("abi.zig"), .target = target, .optimize = optimize, .link_libc = true });
     if (include) |dir| abi.addIncludePath(.{ .cwd_relative = dir });
     if (pam_dir) |dir| {
@@ -463,6 +459,12 @@ fn darwinModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         .optimize = optimize,
         .imports = &.{.{ .name = "fd", .module = fd }},
     });
+    const wire = b.createModule(.{
+        .root_source_file = b.path("wire.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "chain", .module = chain }, .{ .name = "agent", .module = agent } },
+    });
     const ids = b.createModule(.{
         .root_source_file = b.path("ids.zig"),
         .target = target,
@@ -471,39 +473,14 @@ fn darwinModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         .imports = &.{ .{ .name = "abi", .module = abi }, .{ .name = "fd", .module = fd } },
     });
     const args = b.createModule(.{ .root_source_file = b.path("args.zig"), .target = target, .optimize = optimize });
-    const sshkey = b.createModule(.{
-        .root_source_file = b.path("sshkey.zig"),
+    const pam = b.createModule(.{
+        .root_source_file = b.path("pam.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "agent", .module = agent }},
+        .link_libc = true,
+        .imports = &.{.{ .name = "abi", .module = abi }},
     });
-    const sudomsg = b.createModule(.{ .root_source_file = b.path("sudomsg.zig"), .target = target, .optimize = optimize });
-    return .{ .abi = abi, .fd = fd, .chain = chain, .agent = agent, .ids = ids, .args = args, .sshkey = sshkey, .sudomsg = sudomsg };
-}
-
-fn darwinPlugin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, m: DarwinModules, cfg: *std.Build.Module, strip: bool) *std.Build.Step.Compile {
-    return undefinedAllowed(b.addLibrary(.{
-        .name = "quoin_sudo",
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("quoin_sudo_darwin.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .strip = strip,
-            .imports = &.{
-                .{ .name = "abi", .module = m.abi },
-                .{ .name = "fd", .module = m.fd },
-                .{ .name = "chain", .module = m.chain },
-                .{ .name = "agent", .module = m.agent },
-                .{ .name = "ids", .module = m.ids },
-                .{ .name = "args", .module = m.args },
-                .{ .name = "sshkey", .module = m.sshkey },
-                .{ .name = "sudomsg", .module = m.sudomsg },
-                .{ .name = "config", .module = cfg },
-            },
-        }),
-    }));
+    return .{ .abi = abi, .fd = fd, .wire = wire, .chain = chain, .agent = agent, .ids = ids, .args = args, .pam = pam };
 }
 
 /// -undefined dynamic_lookup: PAM's symbols come from sudo's process.
@@ -512,7 +489,7 @@ fn undefinedAllowed(lib: *std.Build.Step.Compile) *std.Build.Step.Compile {
     return lib;
 }
 
-fn darwinPam(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, m: DarwinModules, strip: bool) *std.Build.Step.Compile {
+fn darwinPam(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, m: Modules, strip: bool) *std.Build.Step.Compile {
     return undefinedAllowed(b.addLibrary(.{
         .name = "quoin_sudo_pam",
         .linkage = .dynamic,

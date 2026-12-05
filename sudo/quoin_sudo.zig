@@ -9,8 +9,14 @@
 //! is no sshd-session, is remote all the same. One that is not remote but
 //! is in an ssh login or a mosey session is stock: it never asks this
 //! host's own galley for someone who is not at it.
+//!
+//! Linux and macOS build this one file. On macOS the gate takes remote
+//! sudo alone (config.local is false): a sudo that does not check in
+//! remote is stock, and the PAM module asks quoin_sudo_armed, in this same
+//! sudo, whether it checked in, where Linux's helper asks the gate.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const abi = @import("abi");
 const c = abi.c;
 const fd = @import("fd");
@@ -29,7 +35,8 @@ var user_info: wire.CArray = null;
 var settings: wire.CArray = null;
 var gate: ?fd.Sock = null;
 var remote_check_in = false;
-var agent_path_buf: [108]u8 = undefined;
+/// sun_path's size: 104 bytes on macOS, 108 on Linux.
+var agent_path_buf: [if (builtin.os.tag == .macos) 104 else 108]u8 = undefined;
 var agent_path: []const u8 = "";
 /// The forwarded agent's connection, made at open and kept for the
 /// answer, so no second connect opens a second forwarded channel.
@@ -54,6 +61,17 @@ pub export var quoin_audit: c.struct_audit_plugin = .{
     .close = close,
     .accept = accept,
 };
+
+/// For the macOS PAM module, quoin_sudo_pam.so, in this same sudo: 1 when
+/// the gate took this sudo's remote check-in. The module finds it with
+/// dlopen(RTLD_NOLOAD), so a plugin that is not loaded is the password.
+pub fn armed() callconv(.c) c_int {
+    return @intFromBool(remote_check_in and gate != null);
+}
+
+comptime {
+    if (builtin.os.tag == .macos) @export(&armed, .{ .name = "quoin_sudo_armed" });
+}
 
 fn say(kind: c_int, msg: [*:0]const u8) void {
     if (say_fn) |f| _ = f(kind, "%s\n", msg);
@@ -95,7 +113,7 @@ fn gating(user: [*:0]const u8) ?Gating {
     if (!std.mem.eql(u8, std.mem.span(name), std.mem.span(user))) return null;
     if (lookup(user_info, "tty") != null) return null;
     const uid = number(user_info, "uid") orelse return null;
-    const n = chain.walk(@intCast(std.os.linux.getppid()), &links);
+    const n = chain.walk(chain.parentPid(), &links);
     const l = links[0..n];
     return .{ .links = n, .uid = uid, .login = config.force_remote or chain.sshLogin(l, uid) or chain.moseySession(l, uid) };
 }
@@ -157,7 +175,7 @@ fn open(
         return 1;
     }
     if (conn) |s| s.close();
-    if (drop_failed or g.login) return 1;
+    if (drop_failed or g.login or !config.local) return 1;
     gate = checkIn(false) catch {
         say(c.SUDO_CONV_ERROR_MSG, gate_not_running);
         return 1;
@@ -229,7 +247,7 @@ fn accept(
             errstr.* = "cannot drop to the invoking user";
             return 0;
         }
-        if (remote_stock or g.login) return 1;
+        if (remote_stock or g.login or !config.local) return 1;
         errstr.* = "gate not running";
         return 0;
     };
@@ -239,6 +257,13 @@ fn accept(
     };
     s.sendAll(req) catch return noAnswer(errstr);
     if (remote_check_in) return remoteAnswer(s, errstr);
+    // Not reached on macOS, whose plugin makes no local check-in.
+    return if (config.local) localAnswer(s, user, errstr) else noAnswer(errstr);
+}
+
+/// After a local 'A': the gate's answer, or a password to check and send
+/// back in a 'V', until the gate answers.
+fn localAnswer(s: fd.Sock, user: [*:0]const u8, errstr: [*c][*c]const u8) c_int {
     while (true) {
         const r = readReply(s, .local) catch return noAnswer(errstr);
         switch (r.reply) {

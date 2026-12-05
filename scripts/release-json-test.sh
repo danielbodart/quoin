@@ -30,6 +30,7 @@ eeba1449697f0c413632ee675bd2201411a601415cd19ff8c9f6bf239e6f9d6e  quoin-courier-
 9f6a1c2bfd34f62fe63943f3708840aebd349c27971495dec2c85b680bfaeaf7  quoin-signer-0.101.30-linux-arm64
 7291f741e92bd2a0a1e93859f9c2b711d2795afc5ed4a0a7abae67b5078ec3b2  quoin-sudo-0.101.30-linux-amd64
 0e92efe257c28db813c9f88e6934126ff43f7505299d40509f44a2bfec2f0071  quoin-sudo-0.101.30-linux-arm64
+3d6888b8ac8e905323fec1ecfc08d29c58128b627eaa6c3cbc460fb744ab878a  quoin-sudo-0.101.30-darwin-arm64
 SUMS
 
 cat >"$work/want.json" <<'WANT'
@@ -87,6 +88,12 @@ cat >"$work/want.json" <<'WANT'
         "url": "https://github.com/danielbodart/quoin/releases/download/v0.101.30/agenttamper-0.101.30-linux-arm64",
         "hash": "sha256-MjXVYl+hLErz1OjYrOzCB8A4CwyyAcOp+xX0r0RmCDs="
       }
+    },
+    "aarch64-darwin": {
+      "quoin-sudo": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.101.30/quoin-sudo-0.101.30-darwin-arm64",
+        "hash": "sha256-PWiIuKyOkFMj/sHs/AjSnFgSi2J+qmw8vEYPt0Srh4o="
+      }
     }
   }
 }
@@ -101,6 +108,11 @@ fi
 grep -v fakegalley-0.101.30-linux-arm64 "$work/SHA256SUMS" >"$work/short"
 if "$script" 0.101.30 "$work/short" >/dev/null 2>&1; then
     fail "a SHA256SUMS without linux-arm64's fakegalley: accepted"
+fi
+
+grep -v quoin-sudo-0.101.30-darwin-arm64 "$work/SHA256SUMS" >"$work/no-mac"
+if "$script" 0.101.30 "$work/no-mac" >/dev/null 2>&1; then
+    fail "a SHA256SUMS without darwin-arm64's quoin-sudo: accepted"
 fi
 
 if "$script" 0.101.31 "$work/SHA256SUMS" >/dev/null 2>&1; then

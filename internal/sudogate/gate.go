@@ -21,7 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/danielbodart/galley/services"
 	"github.com/danielbodart/quoin/courier"
 	"github.com/danielbodart/quoin/execrule"
 	"github.com/danielbodart/quoin/internal/galleyask"
@@ -47,6 +46,12 @@ type Gate struct {
 	// Policy, when set, reads the signed policy of the project a sudo is
 	// run in, whose sudo.exec is merged over Exec.
 	Policy *Policy
+	// RemoteOnly is the Mac's gate, which has no galley: it takes remote
+	// sudo alone, and refuses a local check-in and a 'G'. It reads no
+	// rules, and has no danger catalogue, no variable lines and no
+	// windows: the catalogue's root-owned directories are NixOS's. So
+	// every remote sudo is the dialog, presence required, no window.
+	RemoteOnly bool
 
 	who   func(*net.UnixConn) (peer.Proc, error)
 	ask   func(context.Context, string, galleyask.Question) (galleyask.Answer, error)
@@ -156,7 +161,7 @@ func (g *Gate) serve(c *net.UnixConn) {
 	// read, is ended by its hanging up and nothing else.
 	here, gone := context.WithCancel(context.Background())
 	defer gone()
-	stop, err := services.WatchHangUp(c, gone)
+	stop, err := watchHangUp(c, gone)
 	if err != nil {
 		g.Log.Warn("refused", "reason", "watching for a hang-up: "+err.Error())
 		return
@@ -185,6 +190,11 @@ func (s *session) run() {
 	}
 	if s.peer.UID != 0 {
 		s.g.Log.Warn("refused", "reason", fmt.Sprintf("peer uid %d is not root", s.peer.UID), "pid", s.peer.Pid)
+		s.reply(replyNo, "")
+		return
+	}
+	if s.g.RemoteOnly && (req.kind == kindParent || req.kind == kindCheckIn && !req.remote) {
+		s.g.Log.Warn("refused", "reason", "a local sudo, and this gate takes remote sudo alone", "kind", string(req.kind), "pid", s.peer.Pid)
 		s.reply(replyNo, "")
 		return
 	}
@@ -298,6 +308,9 @@ func (g *Gate) describe(req *request) (*sudoReq, error) {
 	if a.cwd == "" {
 		a.cwd = userInfo["cwd"]
 	}
+	if g.RemoteOnly {
+		return a, nil
+	}
 	words := []string{filepath.Base(program)}
 	if len(req.argv) > 1 {
 		words = append(words, req.argv[1:]...)
@@ -378,7 +391,7 @@ func (a *sudoReq) question(inWindow, wrong bool) galleyask.Question {
 // remote, or nil when it is inside none. A local window ends with its
 // galley process too.
 func (g *Gate) window(a *sudoReq) *window {
-	if !a.keyed() {
+	if g.RemoteOnly || !a.keyed() {
 		return nil
 	}
 	g.mu.Lock()
@@ -538,7 +551,7 @@ func (s *session) post(a *sudoReq, wrong bool) (got galleyask.Answer, pin *proc,
 		}
 		q := a.question(pin != nil, wrong)
 		ctx, cancel := context.WithCancel(context.Background())
-		stop, werr := services.WatchHangUp(s.c, cancel)
+		stop, werr := watchHangUp(s.c, cancel)
 		if werr != nil {
 			cancel()
 			return galleyask.Answer{}, nil, false, werr

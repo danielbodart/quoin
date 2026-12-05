@@ -49,16 +49,6 @@ func quote(s string) string {
 	return string(b)
 }
 
-func TestServeRefusesToStartWithoutTheGateFd(t *testing.T) {
-	os.Unsetenv("LISTEN_PID")
-	os.Unsetenv("LISTEN_FDS")
-	os.Unsetenv("LISTEN_FDNAMES")
-	err := runServe([]string{"-config", writeConfig(t, `{"forUser": "dan"}`)})
-	if err == nil || !strings.Contains(err.Error(), "no socket named gate") {
-		t.Errorf("got %v", err)
-	}
-}
-
 func TestServeRefusesABadConfigBeforeTheSocket(t *testing.T) {
 	err := runServe([]string{"-config", writeConfig(t, `{"user": "dan"}`)})
 	if err == nil || !strings.Contains(err.Error(), `unknown field "user"`) {
@@ -147,8 +137,8 @@ func TestAConfigThatWouldSilentlyNotApplyIsRefused(t *testing.T) {
 	}
 }
 
-// remoteKeys takes the four key types the darwin plugin verifies too,
-// ssh-mldsa44-ed25519 among them, and refuses any other, as a Mac would.
+// remoteKeys takes four key types, ssh-mldsa44-ed25519 among them, and
+// refuses any other, on Linux and on a Mac alike.
 func TestRemoteKeysAreTheFourTypesBothPlatformsVerify(t *testing.T) {
 	ml, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
 	if err != nil {
@@ -230,5 +220,30 @@ func TestTheSchemaMatchesTheConfig(t *testing.T) {
 	}
 	if !slices.Equal(s.Required, []string{"forUser"}) {
 		t.Errorf("required %v", s.Required)
+	}
+}
+
+// A Mac's gate takes forUser and remoteKeys alone, and refuses a setting it
+// would not apply. quoin-sudo check on Linux takes them all.
+func TestAMacsConfigIsForUserAndRemoteKeysAlone(t *testing.T) {
+	ok, err := loadConfig(writeConfig(t, `{"forUser": "dan", "remoteKeys": [`+quote(line(key(t)))+`]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ok.macOS(); err != nil {
+		t.Errorf("forUser and remoteKeys: %v", err)
+	}
+	for name, body := range map[string]string{
+		"danger": `{"forUser": "dan", "danger": {"reboot **": {"reason": "reboots"}}}`,
+		"exec":   `{"forUser": "dan", "exec": {"/usr/bin/id **": {"answer": "allow"}}}`,
+		"policy": `{"forUser": "dan", "policy": {"courier": "/run/c", "allowedSigners": "/etc/a", "fileName": "chase.json"}}`,
+	} {
+		c, err := loadConfig(writeConfig(t, body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := c.macOS(); err == nil || !strings.Contains(err.Error(), name+": not on macOS yet") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

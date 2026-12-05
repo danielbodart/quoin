@@ -303,7 +303,7 @@ what the gate decided: `!decision` (`dialog` or `question`), `!presence`
 for none), `!rule` (the pattern and its source, when a rule asked) and
 `!window-key` (the key that opened the window, when a window made it a
 question). The host's keys are the files `/etc/ssh/ssh_host_*_key.pub`
-in name order. The gate, and the Mac's plugin, skip a file whose key type
+in name order. The gate, on Linux and on a Mac, skips a file whose key type
 golang.org/x/crypto does not read, such as the DSA key macOS leaves there;
 `ssh-mldsa44-ed25519` is read. The signer also skips a host key in the
 message that it does not read. Such a key never makes the message
@@ -445,85 +445,93 @@ services.quoin.sudo = {
 };
 ```
 
-A Mac has no galley of its own to ask and is reached over ssh, so there is
-no local mode and no gate daemon. Nothing outlives one sudo, so it has no
-rules and no windows: every sudo is the dialog, its password checked on
-the client. When galley comes to macOS, the Mac gets a gate, and with it
-windows and rules. The plugin (`sudo/quoin_sudo_darwin.zig`) does the
-gate's remote half in sudo's own process. It is the Linux plugin and gate, step for step:
+The Mac runs the Linux plugin and the Linux gate. The plugin is
+`sudo/quoin_sudo.zig`, built for macOS. The gate is `quoin-sudo serve`,
+the release's `quoin-sudo` for darwin arm64, run by launchd as root.
+They talk over the same wire as on Linux. The gate builds the message
+and checks the signed answer with the same Go code.
 
-- **open** arms on the gated user, not `-l` or `-v`, no tty, `remote`,
-  an absolute `SSH_AUTH_SOCK` served by a forwarder, and listed keys that
-  parse. Any miss is stock sudo. Who serves the agent is asked as on
-  Linux, with the Mac's calls: the plugin connects as the invoking user,
-  takes the listener's uid from `LOCAL_PEERCRED` and its pid from
-  `LOCAL_PEERPID`, and reads its program as root with `proc_pidpath`; a
-  forwarder is the user's own `sshd-session`, `sshd` or mosey, wherever
-  it lives. So a sudo under mosey, or reparented away from its login, is
-  remote on a Mac too. The connection is kept for the answer, closed as
-  soon as the agent answers, and the connect never waits. A drop to the user or a restore that fails
-  refuses the sudo.
-- **PAM**: `quoin_sudo_pam.so`, `sufficient`, first in `sudo_local` (macOS
-  has no `pam_exec`). The Linux helper's tests, then, where it asks the
-  gate whether its sudo checked in, it asks the plugin in the same sudo
-  whether it armed. A plugin that is not loaded or not armed is the
-  password.
-- **accept** builds the `quoin-sudo-v1` message from sudoers'
-  `command_info` and the chain above sudo, byte for byte as `internal/sudomsg`
-  (`sudo/sudomsg.zig`, held to the Go golden), cut to fit as the gate cuts
-  it, and asks it through the forwarded agent's `quoin-sudo@quoin`
-  extension on open's connection. The Mac has no rules and no windows, so
-  the message is always `!decision dialog`, `!presence required` and
-  `!window 0`. The plugin checks the signed answer as the gate does, by
-  the same code held to Go's cases: the signature over the message then
-  the answer, by a listed key; the answer read strictly; an allow;
-  presence verified; no window; and the last hop this host's key, or no
-  hops. The chain is read with `sysctl` where Linux reads
-  `/proc`: each link's `kinfo_proc` twice, its start time the check that
-  the pid was not reused, and its argv with `KERN_PROCARGS2` between the
-  two reads, so the client's table shows the Mac's command lines as a
-  Linux host's. Your Cancel is `cancelled`, as on Linux, its `source`
-  `signer`. A refusal and every failure -- no agent, a hang-up,
-  garbage, no listed key, a bad signature, an answer that does not check
-  -- refuse the sudo, as the gate does; none falls back to the password,
-  and none to a plain sign, which a stock agent would give. Nothing waits
-  on a timer.
+A Mac has no galley of its own, so its gate takes remote sudo alone:
 
-The listed keys are nistp256, nistp384, ed25519 or ssh-mldsa44-ed25519,
-the same four types as on Linux. Zig's std verifies all four. A line of
-any other type fails the file, and remote mode is off. The module
-adds `Defaults noninteractive_auth` and `Defaults timestamp_type=tty`, as
-on Linux, so `sudo -n` reaches the gate and a no-tty sudo leaves no ticket;
-it refuses another `timestamp_type`. The danger catalogue is not ported
-yet: a Mac's message has no danger lines and no variable lines, so its
-question is never a danger, and a warning only when its chain is cut
-short.
+- There is no local mode. A sudo that is not remote is stock sudo.
+- There are no rules and no windows yet. Every remote sudo is the
+  dialog: `!decision dialog`, `!presence required`, `!window 0`.
+- There are no danger lines and no variable lines yet. The catalogue's
+  root-owned directories are NixOS's. A Mac's question is a warning only
+  when its chain is cut short.
 
-`sudo.conf` names the plugin from the store with `keys=` the listed keys'
-file. A `Plugin` line sudo cannot load makes every sudo fatal, so the
-activation runs `quoin-sudo-check-plugin PLUGIN SYMBOL PAM_MODULE KEYS`
-first, before `/etc` changes, and a failure fails the switch:
+The config may set `forUser` and `remoteKeys` only. On a Mac, `quoin-sudo
+serve` refuses a config with `danger`, `exec` or `policy`.
+
+**The gate.** launchd runs it with `KeepAlive`, and starts it again when
+it stops. It makes `/var/run/quoin-sudo`, root's alone (0700), and its
+socket `gate.sock` in it (0600). Only root can connect. The gate takes a
+request only from a root peer, by `LOCAL_PEERCRED`. The plugin takes an
+answer only from a root peer. The module runs the gate only when
+`remoteKeys` is not empty.
+
+**open** checks in as on Linux. It needs the gated user, not `-l` or
+`-v`, no tty, `remote`, and an absolute `SSH_AUTH_SOCK` served by a
+forwarder. The plugin connects to the agent as the invoking user. It
+takes the listener's uid from `LOCAL_PEERCRED` and its pid from
+`LOCAL_PEERPID`. It reads the listener's program as root with
+`proc_pidpath`. A forwarder is the user's own `sshd-session`, `sshd` or
+mosey, wherever it lives. Then the plugin sends the gate a remote check-in
+('C' with 'm'). A miss on any of these is stock sudo. A drop to the user,
+or a restore, that fails refuses the sudo.
+
+**PAM**: `quoin_sudo_pam.so`, `sufficient`, first in `sudo_local`. macOS
+has no `pam_exec`. The module does the Linux helper's tests. Then it asks
+the plugin in the same sudo (`quoin_sudo_armed`) whether the gate took
+its remote check-in. The Linux helper asks the gate with a 'G'. A plugin
+that is not loaded, or not checked in, is the password.
+
+**accept** sends the gate an 'A' with the chain, `command_info`, the
+argv and the environment. The plugin reads the chain as root with
+`sysctl`, where Linux reads `/proc`. It reads each link's `kinfo_proc`
+twice. The start time is the check that the pid was not reused. It reads
+the argv with `KERN_PROCARGS2` between the two reads. The gate trusts this
+chain as the Linux gate trusts the Linux plugin's: root read it, in sudo's
+own process. The gate replies with the message and the listed keys ('M').
+The plugin asks the forwarded agent's `quoin-sudo@quoin` extension on
+open's connection, and closes that connection when the agent answers. It
+sends the answer to the gate ('S'). The gate checks it as on Linux.
+
+**Failures.** A gate that is down when sudo opens is stock sudo: the
+sudo did not check in. With no tty, stock sudo asks for a password it
+cannot read, and fails. A gate that stops after the check-in refuses the
+sudo: "no answer from gate". A refusal and every agent failure refuse the
+sudo, as on Linux. None falls back to the password, or to a plain sign.
+Nothing waits on a timer: a sudo waits until it is answered or killed.
+
+`sudo.conf` names the plugin from the store. A `Plugin` line sudo cannot
+load makes every sudo fatal. So the activation runs
+`quoin-sudo-check-plugin PLUGIN SYMBOL PAM_MODULE` first, before `/etc`
+changes. A failure fails the switch. The check needs:
 
 - the plugin and the module root-owned, not group- or world-writable, and
   their code signatures verifying (`codesign --verify --strict`);
-- the keys parsing;
 - `quoin-sudo-load`, arm64e as Apple's sudo is, with Apple's libpam
-  loaded as sudo has it, loading both with every symbol bound, the symbol an
-  audit plugin of sudo's API major, a sudo the plugin cannot arm for
-  (a terminal's, another user's, remote off) opened, unarmed and accepted,
-  and the module ignoring a call with no handle.
+  loaded as sudo has it, to load both with every symbol bound. The symbol
+  must be an audit plugin of sudo's API major. A sudo the plugin cannot
+  arm for (a terminal's, another user's, remote off) must open, not
+  check in, and be accepted, with no gate asked. The module must ignore a
+  call with no handle.
 
-Decision records go to `/var/log/quoin-sudo.log`, one line each, with the
-gate's fields: the nonce, the host key fingerprints, user, runas, cwd,
-argv, the chain's comm names as `chain`, `cmdlines_left_out=true` when
-command lines were cut to fit, the key that signed, the answer's `hops`,
-`outcome`, `source` and a refusal's `reason`. Not the unified log:
-`os_log` and `syslog` read their format string from the plugin's dylib,
-which logd's sandbox may not, and every record reads `<compose failure>`.
+The build runs `quoin-sudo check` on the gate's config, so remote keys
+that do not parse fail the build.
 
-**Rollback.** `services.quoin.sudo.enable = false` and a switch. A
-`Plugin` line sudo cannot load fails every sudo, a terminal's too, which
-is what the pre-flight is for; past it, recovery is at the console.
+The gate writes its JSON records to `/var/log/quoin-sudo.log`, the
+daemon's stderr, with the Linux journal's fields ([Journal](#journal)).
+launchd runs it with umask 077: the log is root's alone.
+
+```
+sudo jq -c 'select(.msg == "decision")' /var/log/quoin-sudo.log
+```
+
+**Rollback.** Set `services.quoin.sudo.enable = false` and switch. A
+`Plugin` line sudo cannot load fails every sudo, a terminal's too. The
+pre-flight is there to stop that; past it, recovery is at the console.
 
 ## Journal
 

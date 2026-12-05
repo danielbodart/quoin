@@ -512,6 +512,7 @@ func TestTheProjectIsTheUsersProcessNearestSudo(t *testing.T) {
 // A courier that never answers holds a sudo only as long as the sudo waits:
 // its hanging up ends the read, with no timer in between.
 func TestAStuckCourierIsLetGoWhenTheSudoHangsUp(t *testing.T) {
+	needsHangUpWatch(t)
 	h, _ := withProject(t, nil)
 	reading, ended := make(chan struct{}), make(chan error, 1)
 	h.g.read = func(ctx context.Context, _ int, _ uint64) (*courier.Response, error) {
