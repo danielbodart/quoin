@@ -65,7 +65,7 @@ in
     remoteKeys = mkOption {
       type = types.listOf (types.strMatching "[^\n]+");
       default = [ ];
-      description = "SSH public key lines whose signed answer, through the quoin-sudo@quoin agent extension, approves forUser's remote sudo with no tty (`ssh -A host sudo x`); empty is remote mode off.";
+      description = "SSH public key lines, nistp256, nistp384, ed25519 or ssh-mldsa44-ed25519 (as on a Mac), whose signed answer, through the quoin-sudo@quoin agent extension, approves forUser's remote sudo with no tty (`ssh -A host sudo x`); empty is remote mode off.";
     };
     danger = mkOption {
       type = types.attrsOf (types.submodule {

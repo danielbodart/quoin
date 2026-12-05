@@ -1,6 +1,8 @@
 //! OpenSSH public keys for the darwin plugin, which has no gate to do this
 //! in Go: a key line's blob, a signature checked against a listed key, and
-//! the SHA256 fingerprint the decision records name a key by.
+//! the SHA256 fingerprint the decision records name a key by. A listed key
+//! is one of the four types the Go gate takes (internal/sudomsg's
+//! RemoteKeyTypes): nistp256, nistp384, ed25519 and ssh-mldsa44-ed25519.
 
 const std = @import("std");
 const agent = @import("agent");
@@ -10,9 +12,45 @@ const p384 = "ecdsa-sha2-nistp384";
 const ed25519 = "ssh-ed25519";
 const mldsa44_ed25519 = "ssh-mldsa44-ed25519";
 
-/// An ssh-mldsa44-ed25519 key (draft-ietf-sshm-composite-sigs): the
-/// ML-DSA-44 public key, then the Ed25519 one.
-const composite_key_len = std.crypto.sign.mldsa.MLDSA44.PublicKey.encoded_length + 32;
+/// An ssh-mldsa44-ed25519 key (draft-ietf-sshm-composite-sigs-01): the
+/// ML-DSA-44 public key, then the Ed25519 one; its signature, the ML-DSA-44
+/// signature, then the Ed25519 one, both over M' (compositeMessage).
+const MLDSA44 = std.crypto.sign.mldsa.MLDSA44;
+const Ed25519 = std.crypto.sign.Ed25519;
+const composite_key_len = MLDSA44.PublicKey.encoded_length + Ed25519.PublicKey.encoded_length;
+const composite_sig_len = MLDSA44.Signature.encoded_length + Ed25519.Signature.encoded_length;
+/// The draft's prefix and this algorithm's label, which is also ML-DSA's
+/// context string.
+const composite_prefix = "CompositeAlgorithmSignatures2025";
+const composite_label = "COMPSIG-MLDSA44-Ed25519-SHA512";
+const CompositeMessage = [composite_prefix.len + composite_label.len + 1 + 64]u8;
+
+/// M' of the draft's Section 4.2.2, with the empty context SSH signs
+/// with: the prefix, the label, a zero context length and SHA-512 of
+/// message.
+fn compositeMessage(message: []const u8) CompositeMessage {
+    var m: CompositeMessage = undefined;
+    @memcpy(m[0..composite_prefix.len], composite_prefix);
+    @memcpy(m[composite_prefix.len..][0..composite_label.len], composite_label);
+    m[composite_prefix.len + composite_label.len] = 0;
+    std.crypto.hash.sha2.Sha512.hash(message, m[m.len - 64 ..][0..64], .{});
+    return m;
+}
+
+/// Whether blob is key's ssh-mldsa44-ed25519 signature over message: both
+/// halves must verify, as x/crypto and OpenSSH require.
+fn compositeVerify(key: []const u8, message: []const u8, blob: []const u8) bool {
+    if (key.len != composite_key_len or blob.len != composite_sig_len) return false;
+    const n = MLDSA44.PublicKey.encoded_length;
+    const s = MLDSA44.Signature.encoded_length;
+    const pk = MLDSA44.PublicKey.fromBytes(key[0..n].*) catch return false;
+    const epk = Ed25519.PublicKey.fromBytes(key[n..][0..32].*) catch return false;
+    const sig = MLDSA44.Signature.fromBytes(blob[0..s].*) catch return false;
+    const m = compositeMessage(message);
+    sig.verifyWithContext(&m, pk, composite_label) catch return false;
+    Ed25519.Signature.fromBytes(blob[s..][0..64].*).verify(&m, epk) catch return false;
+    return true;
+}
 
 /// An ECDSA key type std verifies: its ssh name, its curve name, and the
 /// std scheme, whose hash is the one RFC 5656 gives the curve.
@@ -76,13 +114,20 @@ pub fn line(text: []const u8, out: []u8) ?[]u8 {
 }
 
 /// Whether a remote key may be listed: nistp256 or nistp384, as the TPM
-/// makes, or ed25519, the three std verifies.
+/// makes, ed25519, or ssh-mldsa44-ed25519, the four std verifies and the
+/// Go gate takes.
 pub fn listable(blob: []const u8) bool {
     var r: agent.Reader = .{ .b = blob };
     const kind = r.string() orelse return false;
     if (std.mem.eql(u8, kind, ed25519)) {
         const k = r.string() orelse return false;
         return k.len == 32 and r.done();
+    }
+    if (std.mem.eql(u8, kind, mldsa44_ed25519)) {
+        const k = r.string() orelse return false;
+        if (k.len != composite_key_len or !r.done()) return false;
+        _ = MLDSA44.PublicKey.fromBytes(k[0..MLDSA44.PublicKey.encoded_length].*) catch return false;
+        return true;
     }
     inline for (ecdsas) |e| {
         if (std.mem.eql(u8, kind, e.kind)) return ecdsaKey(e, &r) != null;
@@ -111,7 +156,7 @@ pub fn listed(text: []const u8, out: []u8) ?[]u8 {
     while (lines.next()) |l| {
         const t = std.mem.trim(u8, l, " \t\r");
         if (t.len == 0 or t[0] == '#') continue;
-        var blob: [1024]u8 = undefined;
+        var blob: [max_blob]u8 = undefined;
         const k = line(t, &blob) orelse return null;
         if (!listable(k) or out.len - at < 4 + k.len) return null;
         std.mem.writeInt(u32, out[at..][0..4], @intCast(k.len), .big);
@@ -132,6 +177,10 @@ pub fn verify(key: []const u8, message: []const u8, sig: []const u8) bool {
     const format = sr.string() orelse return false;
     const blob = sr.string() orelse return false;
     if (!sr.done() or !std.mem.eql(u8, format, kind)) return false;
+    if (std.mem.eql(u8, kind, mldsa44_ed25519)) {
+        const k = kr.string() orelse return false;
+        return kr.done() and compositeVerify(k, message, blob);
+    }
     if (std.mem.eql(u8, kind, ed25519)) {
         const Ed = std.crypto.sign.Ed25519;
         const k = kr.string() orelse return false;
@@ -319,6 +368,130 @@ test "an ssh-mldsa44-ed25519 host key line from ssh-keygen is a key line, and on
     try testing.expect(line(short_line, &out) == null);
     try testing.expect(line(try std.fmt.bufPrint(&cut, "ssh-unknown@example.com {s}", .{b64}), &out) == null);
     try testing.expect(line(text, out[0 .. blob.len - 1]) == null);
+}
+
+/// The ssh-mldsa44-ed25519 key of seeds 5 and 6, Go's compositeSigner.
+const Composite = struct {
+    ml: @TypeOf(MLDSA44.newKeyFromSeed(&@as([32]u8, @splat(0)))),
+    ed: Ed25519.KeyPair,
+
+    fn init() Composite {
+        return .{
+            .ml = MLDSA44.newKeyFromSeed(&@as([32]u8, @splat(5))),
+            .ed = Ed25519.KeyPair.generateDeterministic(@splat(6)) catch unreachable, // proven: a fixed seed is a valid one
+        };
+    }
+
+    fn blob(c: Composite, out: []u8) []u8 {
+        var key: [composite_key_len]u8 = undefined;
+        @memcpy(key[0..MLDSA44.PublicKey.encoded_length], &c.ml.pk.toBytes());
+        @memcpy(key[MLDSA44.PublicKey.encoded_length..], &c.ed.public_key.toBytes());
+        var at: usize = 0;
+        sshString(out, &at, mldsa44_ed25519);
+        sshString(out, &at, &key);
+        return out[0..at];
+    }
+
+    /// The agent's signature, format and blob, signed as the draft says,
+    /// ML-DSA's deterministic variant.
+    fn sign(c: Composite, message: []const u8, out: []u8) ![]u8 {
+        const m = compositeMessage(message);
+        var st = try c.ml.sk.signerWithContext(null, composite_label);
+        st.update(&m);
+        var sig: [composite_sig_len]u8 = undefined;
+        @memcpy(sig[0..MLDSA44.Signature.encoded_length], &st.finalize().toBytes());
+        @memcpy(sig[MLDSA44.Signature.encoded_length..], &(try c.ed.sign(&m, null)).toBytes());
+        var at: usize = 0;
+        sshString(out, &at, mldsa44_ed25519);
+        sshString(out, &at, &sig);
+        return out[0..at];
+    }
+};
+
+/// What Go's TestAnMLDSASignatureIsGoldenAndVerifiesWithXCrypto signs:
+/// the golden dialog message, then the golden answer.
+const golden_signed = @embedFile("testdata/sudomsg/message-dialog.bin") ++ @embedFile("testdata/sudomsg/answer.bin");
+
+test "an ssh-mldsa44-ed25519 signature Go made verifies here, and one made here is the same bytes, which x/crypto verifies" {
+    const c = Composite.init();
+    var kb: [max_blob]u8 = undefined;
+    const key = c.blob(&kb);
+    try testing.expect(listable(key));
+    const golden = @embedFile("testdata/sudomsg/mldsa-signature.bin");
+    try testing.expect(verify(key, golden_signed, golden));
+    var sb: [4 + 19 + 4 + composite_sig_len]u8 = undefined;
+    try testing.expectEqualSlices(u8, golden, try c.sign(golden_signed, &sb));
+}
+
+test "an ssh-mldsa44-ed25519 signature over anything else, with either half wrong, cut short, from another key or named another type does not verify" {
+    const c = Composite.init();
+    var kb: [max_blob]u8 = undefined;
+    const key = c.blob(&kb);
+    const golden = @embedFile("testdata/sudomsg/mldsa-signature.bin");
+    try testing.expect(!verify(key, golden_signed[1..], golden));
+    const blob_at = 4 + mldsa44_ed25519.len + 4;
+    for ([_]usize{ 0, 2419, 2420, 2483 }) |at| {
+        var bad = golden.*;
+        bad[blob_at + at] ^= 1;
+        try testing.expect(!verify(key, golden_signed, &bad));
+    }
+    try testing.expect(!verify(key, golden_signed, golden[0 .. golden.len - 1]));
+    var other = Composite.init();
+    other.ed = Ed25519.KeyPair.generateDeterministic(@splat(7)) catch unreachable; // proven: a fixed seed is a valid one
+    var ob: [max_blob]u8 = undefined;
+    try testing.expect(!verify(other.blob(&ob), golden_signed, golden));
+    var renamed: [golden.len]u8 = golden.*;
+    @memcpy(renamed[4..][0..mldsa44_ed25519.len], "ssh-mldsa44-ed25518");
+    try testing.expect(!verify(key, golden_signed, &renamed));
+    var short_key: [max_blob]u8 = undefined;
+    @memcpy(short_key[0..key.len], key);
+    std.mem.writeInt(u32, short_key[4 + mldsa44_ed25519.len ..][0..4], composite_key_len - 1, .big);
+    try testing.expect(!listable(short_key[0 .. key.len - 1]));
+    try testing.expect(!verify(short_key[0 .. key.len - 1], golden_signed, golden));
+}
+
+test "an ssh-keygen -Y sign signature by an mldsa44-ed25519 key from OpenSSH 10.6p2 verifies" {
+    const armored = @embedFile("testdata/sudomsg/sshsig-mldsa44-ed25519.sig");
+    var b64: [8192]u8 = undefined;
+    var n: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, armored, '\n');
+    while (lines.next()) |l| {
+        if (std.mem.startsWith(u8, l, "-----")) continue;
+        @memcpy(b64[n..][0..l.len], l);
+        n += l.len;
+    }
+    var raw: [8192]u8 = undefined;
+    const d = std.base64.standard.Decoder;
+    const len = try d.calcSizeForSlice(b64[0..n]);
+    try d.decode(raw[0..len], b64[0..n]);
+    try testing.expectEqualStrings("SSHSIG", raw[0..6]);
+    var r: agent.Reader = .{ .b = raw[6 + 4 .. len] };
+    const key = r.string().?;
+    const namespace = r.string().?;
+    const reserved = r.string().?;
+    const hash_alg = r.string().?;
+    const sig = r.string().?;
+    try testing.expect(r.done());
+    try testing.expectEqualStrings("quoin", namespace);
+    try testing.expectEqualStrings("sha512", hash_alg);
+    try testing.expect(listable(key));
+    var h: [64]u8 = undefined;
+    std.crypto.hash.sha2.Sha512.hash("the message", &h, .{});
+    var signed: [256]u8 = undefined;
+    var at: usize = 6;
+    @memcpy(signed[0..6], "SSHSIG");
+    for ([_][]const u8{ namespace, reserved, hash_alg, &h }) |s| sshString(&signed, &at, s);
+    try testing.expect(verify(key, signed[0..at], sig));
+    signed[at - 1] ^= 1;
+    try testing.expect(!verify(key, signed[0..at], sig));
+}
+
+test "an ssh-mldsa44-ed25519 key line of 1,854 bytes is listed, beside an ed25519 one" {
+    const text = @embedFile("testdata/sudomsg/ssh_host_mldsa44_ed25519_key.pub");
+    try testing.expect(text.len > 1024);
+    var out: [2 * max_blob]u8 = undefined;
+    const got = listed(text ++ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE7wrGycGisT+fHX2DD9ohFP+IzDJOQ4cqprClYHszBR a\n", &out).?;
+    try testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, got[0..4], .big));
 }
 
 test "listed keys are every line's blob, and one bad line, an rsa key or none at all is no list" {

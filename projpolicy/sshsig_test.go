@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,9 +85,21 @@ const ns = "quoin-policy:~/Projects/foo"
 
 var message = "{\n  \"version\": 2\n}\n"
 
+// keygenTypes are the key types these tests make with ssh-keygen and in
+// Go: mldsa44-ed25519 only where ssh-keygen has it (OpenSSH 10.6 does).
+func keygenTypes(t *testing.T, kg string) []string {
+	t.Helper()
+	types := []string{"ed25519", "ecdsa", "ecdsa384", "rsa"}
+	path := filepath.Join(t.TempDir(), "probe")
+	if _, err := run(t, kg, "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", path); err == nil {
+		types = append(types, "mldsa44-ed25519")
+	}
+	return types
+}
+
 func TestStockSignaturesVerify(t *testing.T) {
 	kg := sshKeygen(t)
-	for _, typ := range []string{"ed25519", "ecdsa", "ecdsa384", "rsa"} {
+	for _, typ := range keygenTypes(t, kg) {
 		for _, hash := range []string{"", "sha256", "sha512"} {
 			t.Run(typ+"/"+hash, func(t *testing.T) {
 				key, pub := stockKey(t, kg, typ)
@@ -126,14 +139,21 @@ func TestStockSignaturesVerify(t *testing.T) {
 	}
 }
 
-func goSigners(t *testing.T) map[string]ssh.Signer {
+func goSigners(t *testing.T, types []string) map[string]ssh.Signer {
 	t.Helper()
 	_, ed, _ := ed25519.GenerateKey(rand.Reader)
 	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	ec384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	rs, _ := rsa.GenerateKey(rand.Reader, 2048)
+	ml, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := map[string]ssh.Signer{}
-	for name, k := range map[string]any{"ed25519": ed, "ecdsa": ec, "ecdsa384": ec384, "rsa": rs} {
+	for name, k := range map[string]any{"ed25519": ed, "ecdsa": ec, "ecdsa384": ec384, "rsa": rs, "mldsa44-ed25519": ml} {
+		if !slices.Contains(types, name) {
+			continue
+		}
 		s, err := ssh.NewSignerFromKey(k)
 		if err != nil {
 			t.Fatal(err)
@@ -145,7 +165,7 @@ func goSigners(t *testing.T) map[string]ssh.Signer {
 
 func TestSignaturesMadeHereVerifyWithStock(t *testing.T) {
 	kg := sshKeygen(t)
-	for name, s := range goSigners(t) {
+	for name, s := range goSigners(t, keygenTypes(t, kg)) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			sig, err := Sign(rand.Reader, s, ns, []byte(message))
@@ -295,7 +315,7 @@ func TestMatchPatternIsOpenSSHs(t *testing.T) {
 }
 
 func TestAMalformedSignatureIsRefused(t *testing.T) {
-	s := goSigners(t)["ed25519"]
+	s := goSigners(t, []string{"ed25519"})["ed25519"]
 	good, err := Sign(rand.Reader, s, ns, []byte(message))
 	if err != nil {
 		t.Fatal(err)

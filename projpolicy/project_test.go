@@ -96,7 +96,7 @@ func TestLoadSaysWhetherTheSignatureVerifiesAndWhyNot(t *testing.T) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s := goSigners(t)["ecdsa"]
+	s := goSigners(t, []string{"ecdsa"})["ecdsa"]
 	pub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey())))
 	all := signers(t, `dan namespaces="quoin-policy:*" `+pub)
 	path := filepath.Join(root, "chase.json")

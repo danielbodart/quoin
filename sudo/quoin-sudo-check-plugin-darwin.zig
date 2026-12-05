@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) u8 {
     var text: [64 << 10]u8 = undefined;
     const body = std.Io.Dir.cwd().readFile(io, keys, &text) catch return fail("{s}: cannot read the remote keys", .{keys});
     var out: [32 << 10]u8 = undefined;
-    _ = sshkey.listed(body, &out) orelse return fail("{s}: the remote keys do not parse, or one is not nistp256, nistp384 or ed25519", .{keys});
+    _ = sshkey.listed(body, &out) orelse return fail("{s}: the remote keys do not parse, or one is not nistp256, nistp384, ed25519 or ssh-mldsa44-ed25519", .{keys});
     if (!run(io, &.{ config.loader, plugin, symbol, pam, keys })) return fail("{s} or {s} does not load as sudo would load it", .{ plugin, pam });
     return 0;
 }

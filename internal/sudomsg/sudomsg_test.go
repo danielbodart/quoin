@@ -108,7 +108,7 @@ func TestTheMessageEncodesToTheGoldenBytesAndParsesBackFieldForField(t *testing.
 }
 
 // zigCopies are the goldens the Zig mirror holds itself to.
-var zigCopies = []string{"message.bin", "message-dialog.bin", "message-mldsa-host.bin", "answer.bin", "answer-cases.bin"}
+var zigCopies = []string{"message.bin", "message-dialog.bin", "message-mldsa-host.bin", "answer.bin", "answer-cases.bin", "mldsa-signature.bin"}
 
 // compositeHostKey is the ssh-mldsa44-ed25519 key whose ML-DSA-44 seed is
 // 32 bytes of seed and whose Ed25519 seed is 32 bytes of seed+1, as the

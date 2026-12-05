@@ -55,7 +55,7 @@ previous generation.
 |---|---|---|
 | `enable` | `false` | The plugin line in `/etc/sudo.conf`, the PAM rule, the `quoin-sudo` PAM service, the sudoers defaults and the gate. |
 | `forUser` | `"dan"` | The gated user, and whose galley is asked. |
-| `remoteKeys` | `[ ]` | Each of your machines' signer keys, as SSH public key lines, whose signed answer approves a remote sudo ([Remote mode](#remote-mode)); empty is remote mode off. |
+| `remoteKeys` | `[ ]` | Each of your machines' signer keys, as SSH public key lines, whose signed answer approves a remote sudo ([Remote mode](#remote-mode)); empty is remote mode off. The types are `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ssh-ed25519` and `ssh-mldsa44-ed25519`, as on a Mac; a line of another type stops the gate. |
 | `danger.<pattern>` | `{ }` | Danger rules beside the built-in catalogue (below): `reason` for any command the pattern matches, `args.<glob>` for one with an argument the glob matches. |
 | `exec.<pattern>.answer` | | The host's exec rules ([Rules](#rules)): `allow`, `ask` or `refuse` for a resolved command the pattern matches. |
 | `exec.<pattern>.runAs` | `"root"` | The user the rule's commands run as; a sudo as anyone else is not the rule's. |
@@ -489,8 +489,9 @@ gate's remote half in sudo's own process. It is the Linux plugin and gate, step 
   and none to a plain sign, which a stock agent would give. Nothing waits
   on a timer.
 
-The listed keys are nistp256, nistp384 or ed25519, the three Zig's std verifies; a
-line of any other type fails the file, and remote mode is off. The module
+The listed keys are nistp256, nistp384, ed25519 or ssh-mldsa44-ed25519,
+the same four types as on Linux. Zig's std verifies all four. A line of
+any other type fails the file, and remote mode is off. The module
 adds `Defaults noninteractive_auth` and `Defaults timestamp_type=tty`, as
 on Linux, so `sudo -n` reaches the gate and a no-tty sudo leaves no ticket;
 it refuses another `timestamp_type`. The danger catalogue is not ported

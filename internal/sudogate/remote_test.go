@@ -294,6 +294,46 @@ func TestASignatureFromAListedKeyIsYes(t *testing.T) {
 	}
 }
 
+// An ssh-mldsa44-ed25519 listed key's answer is a yes, as a P-256 one's
+// is; its signature over anything else, or one whose ML-DSA or Ed25519
+// half is wrong, is a no.
+func TestAnMLDSAListedKeysSignatureIsYesAndABadOneIsNo(t *testing.T) {
+	ml, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := ssh.NewSignerFromKey(ml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.remote(agentKey(t), k)
+	c := h.remoteSudo(500)
+	c.send(approval(remoteCmd("foo")))
+	r := c.readMessage()
+	c.send(signed(t, k, r.raw))
+	c.want(replyYes, "")
+	if log := h.log.String(); !strings.Contains(log, `"key":"`+ssh.FingerprintSHA256(k.PublicKey())+`"`) {
+		t.Errorf("the journal lacks the key:\n%s", log)
+	}
+	for _, half := range []int{0, 2420} {
+		c := h.remoteSudo(501 + half)
+		c.send(approval(remoteCmd("foo")))
+		r := c.readMessage()
+		ans, err := verifiedAllow.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, err := k.Sign(rand.Reader, sudomsg.Signed(r.raw, ans))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig.Blob[half] ^= 1
+		c.send(frame(kindSign, record('p', k.PublicKey().Marshal()), record('n', ans), record('g', ssh.Marshal(sig))))
+		c.want(replyNo, "signature did not verify")
+	}
+}
+
 func TestAnUnlistedKeyOrABadSignatureIsNo(t *testing.T) {
 	h := newHarness(t)
 	k := agentKey(t)

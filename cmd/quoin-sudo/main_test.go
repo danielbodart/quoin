@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -140,6 +143,36 @@ func TestAConfigThatWouldSilentlyNotApplyIsRefused(t *testing.T) {
 	} {
 		if err := runCheck([]string{writeConfig(t, bad)}); err == nil {
 			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
+// remoteKeys takes the four key types the darwin plugin verifies too,
+// ssh-mldsa44-ed25519 among them, and refuses any other, as a Mac would.
+func TestRemoteKeysAreTheFourTypesBothPlatformsVerify(t *testing.T) {
+	ml, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]any{"mldsa": ml, "rsa": rk}
+	for name, c := range map[string]elliptic.Curve{"p256": elliptic.P256(), "p384": elliptic.P384(), "p521": elliptic.P521()} {
+		if keys[name], err = ecdsa.GenerateKey(c, rand.Reader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]bool{"mldsa": true, "p256": true, "p384": true, "p521": false, "rsa": false} {
+		s, err := ssh.NewSignerFromKey(keys[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := `{"forUser": "dan", "remoteKeys": [` + quote(line(s.PublicKey())) + `]}`
+		err = runCheck([]string{writeConfig(t, cfg)})
+		if (err == nil) != want || (!want && !strings.Contains(err.Error(), "not one of ecdsa-sha2-nistp256")) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

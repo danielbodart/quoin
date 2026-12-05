@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/danielbodart/quoin/internal/sudomsg"
 	"github.com/danielbodart/quoin/projpolicy"
 	"github.com/danielbodart/quoin/sudo"
 	"golang.org/x/crypto/ssh"
@@ -78,6 +80,9 @@ func (c *config) validate() error {
 		if len(rest) > 0 {
 			return fmt.Errorf("remoteKeys[%d]: more than one key", i)
 		}
+		if !slices.Contains(sudomsg.RemoteKeyTypes, k.Type()) {
+			return fmt.Errorf("remoteKeys[%d]: a %s key, not one of %s", i, k.Type(), strings.Join(sudomsg.RemoteKeyTypes, ", "))
+		}
 		c.keys = append(c.keys, k)
 	}
 	if _, err := sudo.Danger(c.Danger); err != nil {
@@ -117,7 +122,7 @@ const schema = `{
       "minLength": 1
     },
     "remoteKeys": {
-      "description": "SSH public key lines, as authorized_keys has them, whose signature approves forUser's remote sudo with no tty. None is remote mode off.",
+      "description": "SSH public key lines, as authorized_keys has them, whose signature approves forUser's remote sudo with no tty: ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ssh-ed25519 or ssh-mldsa44-ed25519, as on a Mac. None is remote mode off.",
       "type": "array",
       "items": { "type": "string", "pattern": "^[^\\r\\n]+$" }
     },
