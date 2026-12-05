@@ -261,7 +261,8 @@ test "a connect to a socket no one listens on is refused, and a send to one that
 }
 
 test "a connect to a listener whose backlog is full is refused, not waited on, and a connected socket blocks" {
-    const l = try testsock.listen("fd-full-test.sock", 0);
+    // A backlog of 1, not 0: macOS 15 takes 0 as no limit.
+    const l = try testsock.listen("fd-full-test.sock", 1);
     defer testsock.unlink("fd-full-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
     defer testsock.close(l);
     var held: [capacity]?Sock = @splat(null);

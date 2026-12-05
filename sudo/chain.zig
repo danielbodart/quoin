@@ -135,14 +135,19 @@ fn readSysctl(pid: u32, l: *Link) bool {
 }
 
 /// KERN_PROCARGS2 holds argv and the environment, which together ARG_MAX
-/// bounds, after the exec path; ps sizes its buffer by KERN_ARGMAX too.
+/// bounds, after the exec path.
 var procargs_buf: [(1 << 20) + (64 << 10)]u8 = undefined;
 
 /// `pid`'s argv, as parseProcArgs joins it into `out`; empty when the
-/// sysctl fails.
+/// sysctl fails. The size asked is KERN_ARGMAX, as ps asks: macOS 15
+/// refuses a KERN_PROCARGS2 read with EINVAL when the buffer is larger.
 fn procArgs(comptime c: type, pid: u32, out: *[max_cmdline]u8) []const u8 {
+    var max_mib = [2]c_int{ c.CTL_KERN, c.KERN_ARGMAX };
+    var argmax: c_int = 0;
+    var argmax_len: usize = @sizeOf(c_int);
+    if (c.sysctl(&max_mib, max_mib.len, &argmax, &argmax_len, null, 0) != 0 or argmax <= 0) return out[0..0];
     var mib = [3]c_int{ c.CTL_KERN, c.KERN_PROCARGS2, @intCast(pid) };
-    var len: usize = procargs_buf.len;
+    var len: usize = @min(@as(usize, @intCast(argmax)), procargs_buf.len);
     if (c.sysctl(&mib, mib.len, &procargs_buf, &len, null, 0) != 0) return out[0..0];
     return parseProcArgs(procargs_buf[0..@min(len, procargs_buf.len)], out);
 }
