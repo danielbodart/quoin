@@ -1,6 +1,7 @@
 # A post-quantum key: plan
 
-> Status: a design note. Nothing here is built.
+> Status: a design note. quoin reads and verifies `ssh-mldsa44-ed25519`
+> keys on Linux and on a Mac. The TPM-sealed signer key is not built.
 
 ## Goal
 
@@ -8,10 +9,35 @@ The signer holds one `ssh-mldsa44-ed25519` key per host, next to the
 ECDSA key. The key is a software key. The TPM seals it at rest. Only the
 signer process, as the `quoin-signer` user, unseals it.
 
+## Decisions
+
+These are decided (2026-12-05).
+
+- **The ML-DSA key is the default where we control the verifier.** That
+  is quoin's remote sudo (`remoteKeys`), and any other place where quoin
+  or our own config does the verify. The ML-DSA key alone is enough
+  there. The ECDSA key is not also necessary.
+- **GitHub stays on P-384.** GitHub refuses ML-DSA keys for
+  authentication and for commit signatures (tested 2026-12-05). The
+  P-384 TPM key is the GitHub key.
+- **Commit signing uses P-384.** GitHub must verify the signatures, so
+  the commit-signing key is the P-384 TPM key.
+- **Later, maybe: "require N keys".** A verifier can require signatures
+  from more than one key (for example ML-DSA and P-384). This is not
+  built. Decide it after the ML-DSA key is in use.
+- **Mac and Linux are unified.** Each key type and each feature lands on
+  both platforms in the same change. The remote key types are the same
+  four on both: `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
+  `ssh-ed25519` and `ssh-mldsa44-ed25519`.
+- **Open: how the signer holds the key.** The user decides between two
+  designs. One unseals the key at signer start and keeps it in memory
+  (the design below). The other unseals it for each signature, in a
+  helper process. The sealed key waits for this decision.
+
 ## What x/crypto v0.60.0 gives
 
 - `ssh.KeyAlgoMLDSA44Ed25519`, `ssh-mldsa44-ed25519`, from
-  draft-sfluhrer-ssh-mldsa (composite signatures).
+  draft-ietf-sshm-composite-sigs-01 (composite signatures).
 - `ssh.GenerateCompositeKey` and `ssh.NewCompositePrivateKey`. The raw
   private key is 64 bytes: the ML-DSA-44 seed, then the Ed25519 seed.
 - `*ssh.CompositePrivateKey` is a `crypto.Signer`. `ssh.NewSignerFromKey`
@@ -20,10 +46,34 @@ signer process, as the `quoin-signer` user, unseals it.
 - The agent package adds and serves composite keys.
 - It works only with a Go 1.27 or later toolchain, and not in FIPS 140-3
   module v1.0.0 mode (build tag `go1.27 && !fips140v1.0`). Otherwise each
-  call returns an error that wraps `errors.ErrUnsupported`. mise pins Go
-  1.27.4, so the release build has it.
+  call returns an error that wraps `errors.ErrUnsupported`. go.mod says
+  Go 1.27, and mise pins Go 1.27.4.
 
-## Design
+## The wire format
+
+A public key is the ML-DSA-44 public key (1,312 bytes), then the Ed25519
+public key (32 bytes). A signature is the ML-DSA-44 signature (2,420
+bytes), then the Ed25519 signature (64 bytes). Both halves sign M':
+
+    "CompositeAlgorithmSignatures2025" || "COMPSIG-MLDSA44-Ed25519-SHA512"
+      || 0x00 || SHA-512(message)
+
+The label is also the ML-DSA context string. A verifier requires both
+halves. A key line is about 1,860 bytes.
+
+## Built
+
+1. go.mod: x/crypto v0.60.0 and Go 1.27.
+2. Zig 0.16 for `sudo/`. Its std has ML-DSA-44
+   (`std.crypto.sign.mldsa.MLDSA44`).
+3. Host keys: the gate, the Mac plugin and the signer read
+   `ssh-mldsa44-ed25519` host keys. Each skips a host key that it does not
+   read. A bad host key never makes a remote sudo unreadable.
+4. Remote keys: the Go gate and the Mac plugin verify
+   `ssh-mldsa44-ed25519` answers. Golden tests hold Go and Zig to the
+   same bytes.
+
+## Design of the sealed key (not built)
 
 **Key file.** keygen makes 64 random bytes with `crypto/rand`. It seals
 them with `TPM2_Create` as a keyed-hash data object under the same H-2
@@ -38,25 +88,20 @@ line, `id_mldsa44_ed25519.pub`.
 with `TPM2_Unseal` on its long-lived TPM connection, makes the
 `CompositePrivateKey`, and keeps it in memory. A cleared TPM gives
 `TPM_RC_INTEGRITY`: the key is skipped with one log line, as an ECDSA key
-fails today.
+fails today. (The open decision above can change this step.)
 
 **Sign.** The key goes into `agentsrv.Key` as a `crypto.Signer`. The rest
 of the agent (questions, journal, SSHSIG, policy-sign, remote sudo) uses
 `ssh.NewSignerFromSigner` and needs no change.
 
-## Changes in quoin
+## Changes still to make
 
 1. `internal/tpmkey`: a second key kind. `Key.Public` becomes a
    `crypto.PublicKey`. Add `Seal` and `Unseal`. The loader accepts the
    sealed-key OID for this one algorithm only.
 2. `keygen -type mldsa44-ed25519`, and a module option for it.
-3. go.mod: x/crypto v0.60.0. Make sure that the flake's Go is 1.27.
-4. Tests on swtpm: seal, unseal, sign, verify; cleared TPM; a blob from
+3. Tests on swtpm: seal, unseal, sign, verify; cleared TPM; a blob from
    another TPM.
-5. Zig (Mac remote sudo): Zig 0.15 std has no ML-DSA. A Mac cannot list
-   this key in `remoteKeys`. The Mac keeps the ECDSA key. The key line
-   (about 1.8 KB) is also larger than the 1024-byte buffer in
-   `sudo/sshkey.zig`.
 
 ## Security change
 
@@ -71,11 +116,17 @@ A PCR policy on the sealed object would stop an unseal after a boot
 change. It would also break the key at each firmware or kernel update.
 This plan does not use one.
 
+## Confirmed
+
+- OpenSSH 10.6p2 (nixpkgs) makes `ssh-mldsa44-ed25519` keys. An
+  `ssh-keygen -Y sign` signature verifies in Go (x/crypto) and in Zig. A
+  Go SSHSIG verifies with `ssh-keygen -Y verify`.
+- GitHub refuses ML-DSA keys for authentication and for commit
+  signatures (2026-12-05).
+
 ## Not confirmed
 
-- Which OpenSSH release accepts `ssh-mldsa44-ed25519` user keys. A server
-  that does not, refuses the key; ssh then tries the ECDSA key.
-- Whether GitHub accepts it for authentication or commit signatures.
-- Whether git's `ssh-keygen -Y verify` (OpenSSH) verifies its SSHSIG.
-
-Until these are confirmed, the key is an addition. The ECDSA key stays.
+- Which `sshd` releases accept `ssh-mldsa44-ed25519` user keys for login.
+  A server that does not, refuses the key; ssh then tries the next key.
+- The Mac plugin on a real Mac: its Zig is compiled for aarch64-macos,
+  but its tests run only on a Mac.
