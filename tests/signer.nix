@@ -283,6 +283,8 @@ in
         machine.succeed("systemctl restart quoin-signer.service")
         out = machine.succeed(as_dan("ssh-add -L"))
         assert " ".join(pq.split()[:2]) in out and "dan@machine" in out, out
+        # Strongest first: ssh offers keys in the agent's order.
+        assert out.splitlines()[0].startswith("ssh-mldsa44-ed25519 "), out
         pid = machine.succeed("systemctl show -P MainPID quoin-signer.service").strip()
         # Not dumpable: the kernel gives its /proc files to root.
         assert machine.succeed(f"stat -c %U /proc/{pid}/mem").strip() == "root"

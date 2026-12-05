@@ -416,7 +416,8 @@ gate refuses the sudo: "command too long for the gate".
 
 The plugin connects to the forwarded agent as the invoking user. It puts
 the message in the agent extension `quoin-sudo@quoin`, with a key. The
-key is the agent's first identity that is also a listed key. OpenSSH and
+key is the agent's first identity that is also a listed key. quoin-signer
+lists its keys strongest first, so an ML-DSA listed key wins. OpenSSH and
 mosey send the extension on as opaque bytes. The signer asks each time,
 as the host asks that sudo locally. It uses the same builder
 (`internal/sudoq`):

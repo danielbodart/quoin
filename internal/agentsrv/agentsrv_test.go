@@ -443,6 +443,57 @@ func TestNoKeysAnswersAnEmptyList(t *testing.T) {
 	}
 }
 
+// ssh, also with IdentitiesOnly, offers keys in the agent's order, so the
+// agent lists the strongest first: ML-DSA, then P-384, then P-256, then the
+// rest. Keys of one type keep the order they are held in, which is file
+// name order.
+func TestTheAgentListsTheStrongestKeyFirst(t *testing.T) {
+	var held []string
+	h := newHarness(t, 0, func(s *Server) {
+		add := func(comment string, k crypto.Signer) {
+			s.Keys = append(s.Keys, Key{Signer: k, Comment: comment})
+			held = append(held, comment)
+		}
+		ec := func(c elliptic.Curve) crypto.Signer {
+			k, err := ecdsa.GenerateKey(c, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return k
+		}
+		_, ed, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ml, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// As id_ecdsa-p384.tpm, id_ecdsa.tpm and id_mldsa44_ed25519.tpm load.
+		add("p384-a", ec(elliptic.P384()))
+		add("ed25519", ed)
+		add("p256-a", ec(elliptic.P256()))
+		add("p384-b", ec(elliptic.P384()))
+		add("mldsa", ml)
+		add("p256-b", ec(elliptic.P256()))
+	})
+	keys, err := h.dial(tab()).List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, k := range keys {
+		got = append(got, k.Comment)
+	}
+	want := []string{"mldsa", "p384-a", "p384-b", "p256-a", "p256-b", "ed25519"}
+	if !slices.Equal(got, want) {
+		t.Errorf("listed %v, want %v", got, want)
+	}
+	if h.s.Keys[0].Comment != held[0] || h.s.Keys[4].Comment != "mldsa" {
+		t.Errorf("listing reordered the held keys")
+	}
+}
+
 func TestTerminalAskAsksATabToAKnownHost(t *testing.T) {
 	h := newHarness(t, 1, nil)
 	c := h.dial(tab())
@@ -925,7 +976,7 @@ func TestACompositeKeyIsListedAndAskedAboutAsAnECDSAKeyIs(t *testing.T) {
 	})
 	c := h.dial(tab())
 	keys, err := c.List()
-	if err != nil || len(keys) != 2 || keys[1].Format != ssh.KeyAlgoMLDSA44Ed25519 || keys[1].Comment != "dan@pq" {
+	if err != nil || len(keys) != 2 || keys[0].Format != ssh.KeyAlgoMLDSA44Ed25519 || keys[0].Comment != "dan@pq" {
 		t.Fatalf("listed %v, %v", keys, err)
 	}
 	pq := h.key(1)

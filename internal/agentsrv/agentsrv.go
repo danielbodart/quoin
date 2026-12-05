@@ -240,8 +240,26 @@ func (c *conn) List() (keys []*agent.Key, err error) {
 		}
 		keys = append(keys, &agent.Key{Format: pub.Type(), Blob: pub.Marshal(), Comment: k.Comment})
 	}
+	slices.SortStableFunc(keys, func(a, b *agent.Key) int { return offerRank(a.Format) - offerRank(b.Format) })
 	c.s.Log.Info("identities", "keys", len(keys), "chain", c.r.Chain, "anchor", c.r.Anchor)
 	return keys, nil
+}
+
+// offerRank is a key type's place in the identities answer, strongest
+// first. ssh, also with IdentitiesOnly, tries keys in the agent's order, so
+// a server that takes the post-quantum key gets it first. Keys of one type
+// keep Keys' order, which is file name order. Only the offer is sorted:
+// policyKey still takes Keys' order.
+func offerRank(format string) int {
+	switch format {
+	case ssh.KeyAlgoMLDSA44Ed25519:
+		return 0
+	case ssh.KeyAlgoECDSA384:
+		return 1
+	case ssh.KeyAlgoECDSA256:
+		return 2
+	}
+	return 3
 }
 
 func (c *conn) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {

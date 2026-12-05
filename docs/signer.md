@@ -384,9 +384,22 @@ To change a host from a P-256 key to a P-384 key:
 9. Test a login, a commit signature and a remote sudo.
 10. Remove the old `.tpm` file and the old public key everywhere.
 
-The agent offers its keys in file name order. ssh tries each key in that
-order. Remove the old key soon, so that a server does not count a failed
-try against `MaxAuthTries`.
+The agent offers its keys strongest first:
+
+1. `ssh-mldsa44-ed25519`.
+2. `ecdsa-sha2-nistp384`.
+3. `ecdsa-sha2-nistp256`.
+4. All other types.
+
+Keys of one type stay in file name order. ssh tries each key in the
+agent's order, also with `IdentitiesOnly`. Thus a server that accepts
+the ML-DSA key gets it first. Remove the old key soon, so that a server
+does not count a failed try against `MaxAuthTries`.
+
+This order does not change which key signs a commit. git uses the key
+that `user.signingKey` (or `gpg.ssh.defaultKeyCommand`) names. A policy
+file gets the first key, in file name order, that its allowed signers
+file permits.
 
 ## The sealed ML-DSA key
 
@@ -414,9 +427,9 @@ makes the composite key from the seed in `runtime/secret.Do`. The release
 builds the signer with `GOEXPERIMENT=runtimesecret`, so Go erases the
 stack, the registers and the heap that the signature used.
 
-**Approval.** The key is in the agent next to the ECDSA keys. The same
-rules ask about it: the same questions, grants, journal lines and remote
-sudo answers.
+**Approval.** The key is in the agent next to the ECDSA keys. The agent
+offers it first (see [Key curves](#key-curves)). The same rules ask about
+it: the same questions, grants, journal lines and remote sudo answers.
 
 **Limits.** An ECDSA key never leaves the TPM. The sealed seed is in the
 signer's memory in clear. Root, or code that runs inside the signer
