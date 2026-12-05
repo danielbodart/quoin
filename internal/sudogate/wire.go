@@ -31,6 +31,9 @@ const (
 	replyNo       = 'N'
 	replyPassword = 'W'
 	replyMessage  = 'M'
+	// replyRestart tells a sudo the gate stops, for a restart, before it
+	// answers: the sudo checks in with the next gate and asks it again.
+	replyRestart = 'R'
 )
 
 type request struct {

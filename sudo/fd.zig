@@ -178,6 +178,12 @@ pub fn connectUnix(path: []const u8) Error!Sock {
     return sock;
 }
 
+/// Sleeps for `seconds`, as long as a signal does not end it first.
+pub fn pause(seconds: u32) void {
+    const t: linux.timespec = .{ .sec = seconds, .nsec = 0 };
+    _ = linux.nanosleep(&t, null);
+}
+
 /// The start of the file at `path`, up to `buf.len` bytes, or null when it
 /// cannot be read.
 pub fn readFile(path: [*:0]const u8, buf: []u8) ?[]u8 {

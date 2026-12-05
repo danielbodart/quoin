@@ -145,6 +145,12 @@ pub fn connectUnix(path: []const u8) Error!Sock {
     return sock;
 }
 
+/// Sleeps for `seconds`, as long as a signal does not end it first.
+pub fn pause(seconds: u32) void {
+    const t: c.timespec = .{ .sec = seconds, .nsec = 0 };
+    _ = c.nanosleep(&t, null);
+}
+
 /// Raw unix sockets for the tests of this package, over libc, as fd.zig's
 /// are over the syscalls: Zig 0.16's std.posix has no socket calls.
 pub const testsock = struct {

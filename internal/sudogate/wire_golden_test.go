@@ -77,6 +77,7 @@ func TestGoldenRepliesAreWhatTheGateWrites(t *testing.T) {
 		{"yes.reply", replyYes, "quoin-sudo: ok"},
 		{"no.reply", replyNo, ""},
 		{"password.reply", replyPassword, "hunter2"},
+		{"restart.reply", replyRestart, restartMessage},
 	} {
 		var b bytes.Buffer
 		if err := writeReply(&b, c.kind, []byte(c.msg)); err != nil {

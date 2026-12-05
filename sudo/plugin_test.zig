@@ -77,7 +77,14 @@ const Gate = struct {
     listener: fd.testsock.Raw,
     thread: std.Thread = undefined,
     replies: []const []const u8,
+    /// The replies of a second connection, the next gate's after an 'R'.
+    again: []const []const u8 = &.{},
     kinds: [4]u8 = @splat(0),
+    again_kinds: [4]u8 = @splat(0),
+    /// The gate goes after its one connection, as a gate that stops for
+    /// good does.
+    vanish: bool = false,
+    vanished: bool = false,
     approval: [4096]u8 = undefined,
     approval_len: usize = 0,
 
@@ -86,12 +93,22 @@ const Gate = struct {
     }
 
     fn serve(g: *Gate) void {
+        g.serveOne(g.replies, &g.kinds);
+        if (g.again.len > 0) {
+            g.serveOne(g.again, &g.again_kinds);
+        } else if (g.vanish) {
+            g.closeListener();
+            g.vanished = true;
+        }
+    }
+
+    fn serveOne(g: *Gate, replies: []const []const u8, kinds: *[4]u8) void {
         const conn = fd.testsock.accept(g.listener) catch return;
         defer fd.testsock.close(conn);
-        for (g.replies, 0..) |r, i| {
+        for (replies, 0..) |r, i| {
             var h: [10]u8 = undefined;
             if (readFull(conn, &h) != h.len) return;
-            g.kinds[i] = h[5];
+            kinds[i] = h[5];
             const len = std.mem.readInt(u32, h[6..10], .big);
             var left: usize = len;
             while (left > 0) {
@@ -123,6 +140,10 @@ const Gate = struct {
 
     fn stop(g: *Gate) void {
         g.thread.join();
+        if (!g.vanished) g.closeListener();
+    }
+
+    fn closeListener(g: *Gate) void {
         fd.testsock.close(g.listener);
         fd.testsock.unlink(gate_path) catch {};
     }
@@ -148,8 +169,14 @@ fn openFds(buf: *[64]i32) ![]i32 {
     return buf[0..n];
 }
 
-fn runGated(replies: []const []const u8, errstr: *[*c]const u8) !struct { rc: c_int, gate: Gate } {
-    var g: Gate = .{ .listener = try listen(), .replies = replies };
+const Run = struct { rc: c_int, gate: Gate };
+
+fn runGated(replies: []const []const u8, errstr: *[*c]const u8) !Run {
+    return runGatedTwice(replies, &.{}, errstr);
+}
+
+fn runGatedTwice(replies: []const []const u8, again: []const []const u8, errstr: *[*c]const u8) !Run {
+    var g: Gate = .{ .listener = try listen(), .replies = replies, .again = again };
     try g.start();
     const m = me();
     const ui = [_:null]?[*:0]const u8{ m.user, m.uid, "pid=1" };
@@ -204,6 +231,42 @@ test "garbage, a message that is not printable, an 'M' to a local 'A' and a pass
     try testing.expectEqual(@as(c_int, 0), r.rc);
     try testing.expectEqualStrings("gate not running", std.mem.span(errstr));
     try testing.expectEqualStrings("quoin-sudo: gate not running (systemctl status quoin-sudo.socket); sudo in a terminal is not gated", saidLine(0));
+}
+
+const restart_reply = "R\x00\x2bquoin-sudo: the gate restarts; asking again";
+
+test "a gate that says 'R' to the 'A' is followed: the sudo checks in with the next and asks it again" {
+    var errstr: [*c]const u8 = null;
+    const r = try runGatedTwice(&.{ "Y\x00\x00", restart_reply }, &.{ "Y\x00\x00", "Y\x00\x00" }, &errstr);
+    try testing.expectEqual(@as(c_int, 1), r.rc);
+    try testing.expectEqualSlices(u8, "CA", r.gate.kinds[0..2]);
+    try testing.expectEqualSlices(u8, "CA", r.gate.again_kinds[0..2]);
+    try testing.expectEqualStrings("quoin-sudo: the gate restarted; asking the new gate", saidLine(0));
+}
+
+test "a gate that says 'R' to the check-in is followed to the next" {
+    var errstr: [*c]const u8 = null;
+    const r = try runGatedTwice(&.{restart_reply}, &.{ "Y\x00\x00", "N\x00\x09cancelled" }, &errstr);
+    try testing.expectEqual(@as(c_int, 0), r.rc);
+    try testing.expectEqualSlices(u8, "C", r.gate.kinds[0..1]);
+    try testing.expectEqualSlices(u8, "CA", r.gate.again_kinds[0..2]);
+    try testing.expectEqualStrings("cancelled", saidLine(0));
+}
+
+test "an 'R' with no next gate is refused, and says so" {
+    var errstr: [*c]const u8 = null;
+    var g: Gate = .{ .listener = try listen(), .replies = &.{ "Y\x00\x00", restart_reply }, .vanish = true };
+    try g.start();
+    const m = me();
+    const ui = [_:null]?[*:0]const u8{ m.user, m.uid, "pid=1" };
+    const opts = [_:null]?[*:0]const u8{m.option};
+    const argv = [_:null]?[*:0]const u8{ "sudo", "id" };
+    said_n = 0;
+    try testing.expectEqual(@as(c_int, 1), open(arr(&ui), arr(&opts), arr(&argv), 1));
+    try testing.expectEqual(@as(c_int, 0), accept(&errstr));
+    close();
+    g.stop();
+    try testing.expectEqualStrings("the gate stopped while this sudo waited, and did not come back", std.mem.span(errstr));
 }
 
 test "a gate whose socket systemd no longer listens on is not running, and the command is refused" {

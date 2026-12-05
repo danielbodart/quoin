@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -74,7 +75,7 @@ func (s *session) askRemote(a *sudoReq) {
 		return
 	}
 	c := &challenge{a: a, msg: m, raw: raw, listed: listed}
-	if err := writeMessage(s.c, raw, blobs); err != nil {
+	if err := s.send(func(w io.Writer) error { return writeMessage(w, raw, blobs) }); err != nil {
 		s.recordRemote(c, "refuse", "message", "", []any{"err", err.Error()})
 		s.reply(replyNo, "too many remote keys for the gate")
 		return

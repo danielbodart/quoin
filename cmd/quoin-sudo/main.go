@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"os/user"
 	"strconv"
+	"syscall"
 
 	"github.com/danielbodart/quoin/internal/sudogate"
 )
@@ -113,6 +115,15 @@ func runServe(argv []string) error {
 	}
 	log.Info("quoin-sudo serve", "config", *path, "user", cfg.ForUser, "remote_keys", len(cfg.keys), "danger", cfg.Danger,
 		"exec", cfg.Exec, "policy", cfg.Policy, "remote_only", remoteOnly, "euid", os.Geteuid())
+	// systemd and launchd stop the gate with SIGTERM, as a switch does to
+	// restart it. Each sudo that waits is told to ask the next gate.
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		sig := <-stopped
+		log.Info("quoin-sudo stopping", "signal", sig.String())
+		gate.Shutdown()
+	}()
 	return gate.Serve(ln)
 }
 

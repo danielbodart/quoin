@@ -664,8 +664,8 @@ The gate checks it as on Linux.
 - A gate that is down when sudo opens gives stock sudo, because the sudo
   did not check in. With no tty, stock sudo asks for a password that it
   cannot read, and fails.
-- A gate that stops after the check-in refuses the sudo: "no answer from
-  gate".
+- A gate that stops after the check-in tells the sudo to ask the next
+  gate. See [A gate restart](#a-gate-restart).
 - A refusal and each agent failure refuse the sudo, as on Linux. None of
   them falls back to the password, or to a plain sign.
 - No wait has a timer. A sudo waits until you answer it or kill it.
@@ -702,6 +702,34 @@ sudo jq -c 'select(.msg == "decision")' /var/log/quoin-sudo.log
 `Plugin` line that sudo cannot load makes each sudo fail, a terminal's
 too. The pre-flight check prevents this. If a bad line gets past it, you
 must recover at the console.
+
+## A gate restart
+
+A switch restarts the gate when its binary or its config changes. On
+SIGTERM, the gate stops in this order:
+
+1. It stops taking connections. On Linux, systemd keeps the socket open,
+   so a new sudo waits there for the next gate.
+2. It sends `R` to each sudo that it serves. This tells the sudo that
+   the gate restarts.
+3. It withdraws its galley questions, and exits.
+
+A sudo that gets `R` prints `quoin-sudo: the gate restarted; asking the
+new gate`. It checks in with the next gate and sends its request again.
+The next gate asks you again: a new galley question, or for a remote
+sudo a new question on your own machine. On a Mac, launchd starts the
+gate again and the gate makes its socket again. The sudo tries to check
+in each second, for up to 30 seconds. This wait is for the gate, not for
+an answer. If no gate comes back, the sudo fails with `the gate stopped
+while this sudo waited, and did not come back`. A sudo follows at most
+three restarts.
+
+A gate that crashes, or that is killed (`SIGKILL`), sends no `R`. Its
+sudo fails with `no answer from gate`. Run the sudo again.
+
+A restart loses the gate's windows and its check-ins. A sudo that is
+in its PAM step during the restart asks for a password, and fails with
+no tty.
 
 ## Journal
 
@@ -823,6 +851,9 @@ these steps:
 
 1. Kill the sudo (`kill -KILL`).
 2. Examine `journalctl -u quoin-sudo`.
+
+**`no answer from gate`.** The gate stopped with no `R`: it crashed or
+was killed. Examine `journalctl -u quoin-sudo`, and run the sudo again.
 
 **`no one to ask; use a terminal`.** galley does not run, or the socket
 at `/run/galley-ask/<user>.sock` is not galley's.

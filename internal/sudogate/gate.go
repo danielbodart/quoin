@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -76,6 +77,14 @@ type Gate struct {
 	checkins map[proc]int
 	windows  map[proc]window
 	changed  chan struct{}
+
+	// stopping is done once Shutdown is called. What the gate waits on
+	// for a sudo (a person, the courier) waits on it too.
+	stopping context.Context
+	stop     context.CancelFunc
+	ln       *net.UnixListener
+	sessions map[*session]struct{}
+	served   sync.WaitGroup
 }
 
 type proc struct {
@@ -98,17 +107,91 @@ type window struct {
 // "remember for".
 const maxWindow = 24 * time.Hour
 
+// restartMessage is the body of an 'R'.
+const restartMessage = "quoin-sudo: the gate restarts; asking again"
+
+// shutdownGrace is how long Serve waits, after Shutdown, for the
+// connections to end, so that each question the gate asked is withdrawn.
+// No sudo waits on it: each has its 'R' already.
+const shutdownGrace = 5 * time.Second
+
+// Serve serves ln until Shutdown, when it returns nil, or until ln fails.
 func (g *Gate) Serve(ln *net.UnixListener) error {
 	if err := g.init(); err != nil {
 		return err
 	}
+	g.mu.Lock()
+	g.ln = ln
+	stopped := g.stopping.Err() != nil
+	g.mu.Unlock()
+	if stopped {
+		ln.Close()
+	}
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
-			return err
+			if g.stopping.Err() == nil {
+				return err
+			}
+			done := make(chan struct{})
+			go func() {
+				g.served.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(shutdownGrace):
+			}
+			return nil
 		}
-		go g.serve(c)
+		g.served.Add(1)
+		go func() {
+			defer g.served.Done()
+			g.serve(c)
+		}()
 	}
+}
+
+// Shutdown stops the gate, for a restart or for good. It closes the
+// listener, sends each connection an 'R', so that a waiting sudo checks in
+// with the next gate and asks again, and withdraws what the gate asked.
+// Serve then returns nil. A listener that systemd passed stays open in
+// systemd, so a sudo that connects meanwhile waits there for the next
+// gate.
+func (g *Gate) Shutdown() {
+	g.mu.Lock()
+	g.stopper()
+	g.stop()
+	ln := g.ln
+	sessions := make([]*session, 0, len(g.sessions))
+	for s := range g.sessions {
+		sessions = append(sessions, s)
+	}
+	g.mu.Unlock()
+	if ln != nil {
+		ln.Close()
+	}
+	for _, s := range sessions {
+		s.restart()
+	}
+}
+
+// track adds s to the sessions Shutdown restarts, or restarts it at once
+// if Shutdown has been.
+func (g *Gate) track(s *session) {
+	g.mu.Lock()
+	g.sessions[s] = struct{}{}
+	stopped := g.stopping.Err() != nil
+	g.mu.Unlock()
+	if stopped {
+		s.restart()
+	}
+}
+
+func (g *Gate) untrack(s *session) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.sessions, s)
 }
 
 func (g *Gate) init() error {
@@ -142,7 +225,19 @@ func (g *Gate) init() error {
 	g.checkins = map[proc]int{}
 	g.windows = map[proc]window{}
 	g.changed = make(chan struct{})
+	g.mu.Lock()
+	g.sessions = map[*session]struct{}{}
+	g.stopper()
+	g.mu.Unlock()
 	return nil
+}
+
+// stopper makes stopping, once, with g.mu held: Shutdown may come before
+// Serve has started.
+func (g *Gate) stopper() {
+	if g.stopping == nil {
+		g.stopping, g.stop = context.WithCancel(context.Background())
+	}
 }
 
 func (g *Gate) serve(c *net.UnixConn) {
@@ -158,8 +253,8 @@ func (g *Gate) serve(c *net.UnixConn) {
 		return
 	}
 	// What is done for the sudo with no person to wait on, the courier's
-	// read, is ended by its hanging up and nothing else.
-	here, gone := context.WithCancel(context.Background())
+	// read, is ended by its hanging up or by Shutdown.
+	here, gone := context.WithCancel(g.stopping)
 	defer gone()
 	stop, err := watchHangUp(c, gone)
 	if err != nil {
@@ -167,7 +262,10 @@ func (g *Gate) serve(c *net.UnixConn) {
 		return
 	}
 	defer stop()
-	(&session{g: g, c: c, peer: who, here: here}).run()
+	s := &session{g: g, c: c, peer: who, here: here}
+	g.track(s)
+	defer g.untrack(s)
+	s.run()
 }
 
 type session struct {
@@ -180,6 +278,37 @@ type session struct {
 	asked     bool
 	pending   *sudoReq
 	challenge *challenge
+
+	// wmu orders the session's replies and Shutdown's 'R'. After the 'R',
+	// ended is set and the session sends nothing more.
+	wmu   sync.Mutex
+	ended bool
+}
+
+var errEnded = errors.New("the gate is stopping")
+
+// send writes one reply, unless the gate has sent its 'R'.
+func (s *session) send(write func(io.Writer) error) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if s.ended {
+		return errEnded
+	}
+	return write(s.c)
+}
+
+// restart sends the 'R' and closes the connection, which ends a read of
+// the sudo's next request.
+func (s *session) restart() {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if s.ended {
+		return
+	}
+	s.ended = true
+	err := writeReply(s.c, replyRestart, []byte(restartMessage))
+	s.g.Log.Info("restart", "pid", s.peer.Pid, "sent", err == nil)
+	s.c.Close()
 }
 
 func (s *session) run() {
@@ -246,7 +375,7 @@ func (s *session) run() {
 }
 
 func (s *session) reply(kind byte, msg string) error {
-	return writeReply(s.c, kind, []byte(msg))
+	return s.send(func(w io.Writer) error { return writeReply(w, kind, []byte(msg)) })
 }
 
 func (g *Gate) checkIn(p proc) {
@@ -485,6 +614,9 @@ func (s *session) decide(a *sudoReq, wrong bool) {
 	for {
 		got, pin, hungUp, err := s.post(a, wrong)
 		switch {
+		case hungUp && s.g.stopping.Err() != nil:
+			clear(got.Password)
+			s.record(a, "restart", "gate stopping", nil)
 		case hungUp:
 			clear(got.Password)
 			s.record(a, "refuse", "hung up", nil)
@@ -528,7 +660,7 @@ func (s *session) decide(a *sudoReq, wrong bool) {
 			a.answer, a.answeredAt = got, s.g.now()
 			s.record(a, "password", "galley", []any{"password", fmt.Sprintf("%d bytes", len(password))})
 			s.pending = a
-			_ = writeReply(s.c, replyPassword, password)
+			_ = s.send(func(w io.Writer) error { return writeReply(w, replyPassword, password) })
 			clear(password)
 		}
 		return
@@ -550,7 +682,7 @@ func (s *session) post(a *sudoReq, wrong bool) (got galleyask.Answer, pin *proc,
 			pin = &w.galley
 		}
 		q := a.question(pin != nil, wrong)
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(s.g.stopping)
 		stop, werr := watchHangUp(s.c, cancel)
 		if werr != nil {
 			cancel()

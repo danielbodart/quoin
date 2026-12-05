@@ -159,6 +159,8 @@ fn config(b: *std.Build, path: []const u8, uid: u32, kind: Build, sudo_version: 
     opts.addOption(bool, "force_remote", kind == .remote);
     opts.addOption(bool, "log_ids", kind == .log_ids);
     opts.addOption([]const u8, "sudo_version", sudo_version);
+    // A test build waits 2 seconds for the next gate after an 'R', not 30.
+    opts.addOption(u32, "next_gate_seconds", if (std.mem.eql(u8, sudo_version, "test")) 2 else 30);
     return opts.createModule();
 }
 
@@ -434,6 +436,9 @@ fn darwinConfig(b: *std.Build, path: []const u8, uid: u32, force_remote: bool, l
     opts.addOption(bool, "force_remote", force_remote);
     opts.addOption(bool, "log_ids", false);
     opts.addOption([]const u8, "loader", loader);
+    // A test build (the one that takes every agent for a forwarder's)
+    // waits 2 seconds for the next gate after an 'R', not 30.
+    opts.addOption(u32, "next_gate_seconds", if (force_remote) 2 else 30);
     return opts.createModule();
 }
 

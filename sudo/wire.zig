@@ -193,17 +193,18 @@ pub fn approval(buf: *[max_request]u8, links: []const chain.Link, user_info: CAr
     return o.finish();
 }
 
-pub const Reply = enum(u8) { yes = 'Y', no = 'N', password = 'W', message = 'M' };
+pub const Reply = enum(u8) { yes = 'Y', no = 'N', password = 'W', message = 'M', restart = 'R' };
 
 /// What a reply answers: 'C', 'G' or 'S' (yes or no), a local 'A' or 'V'
-/// (also 'W'), or a remote 'A' (also 'M'; a yes or a no is a rule's).
+/// (also 'W'), or a remote 'A' (also 'M'; a yes or a no is a rule's). An
+/// 'R' can answer any of them: the gate stops, and the sudo asks the next.
 pub const Expect = enum { yes_no, local, remote };
 
 /// The reply kind in `b`, if `e` allows it.
 pub fn replyKind(b: u8, e: Expect) ?Reply {
     const r = std.enums.fromInt(Reply, b) orelse return null;
     const ok = switch (r) {
-        .no, .yes => true,
+        .no, .yes, .restart => true,
         .password => e == .local,
         .message => e == .remote,
     };
@@ -218,7 +219,7 @@ pub fn lengthSize(r: Reply) usize {
 /// Whether `len` is within the limit for a reply of kind `r`.
 pub fn lengthOk(r: Reply, len: u32) bool {
     return len <= @as(u32, switch (r) {
-        .yes, .no => max_message,
+        .yes, .no, .restart => max_message,
         .password => max_password,
         .message => max_request,
     });
@@ -322,6 +323,12 @@ test "the gate's replies read as what they are, where they may come" {
     try testing.expectEqualStrings("msg", s.message);
     try testing.expectEqualSlices(u8, "\x00\x00\x00\x01\x00\x00\x00\x02kb", s.keys);
     try testing.expect(readGolden(golden("message.reply"), .local) == null);
+    inline for (.{ Expect.yes_no, Expect.local, Expect.remote }) |e| {
+        const r = readGolden(golden("restart.reply"), e).?;
+        try testing.expectEqual(Reply.restart, r[0]);
+        try testing.expectEqualStrings("quoin-sudo: the gate restarts; asking again", r[1]);
+        try testing.expect(printable(r[1]));
+    }
 }
 
 var big_buf: [max_request + 1]u8 = undefined;
@@ -362,6 +369,9 @@ test "a reply is refused when its kind, length or place is wrong" {
     try testing.expectEqual(Reply.password, replyKind('W', .local).?);
     try testing.expectEqual(Reply.message, replyKind('M', .remote).?);
     try testing.expect(replyKind('X', .local) == null);
+    try testing.expectEqual(Reply.restart, replyKind('R', .yes_no).?);
+    try testing.expectEqual(@as(usize, 2), lengthSize(.restart));
+    try testing.expect(lengthOk(.restart, 512) and !lengthOk(.restart, 513));
     try testing.expectEqual(@as(usize, 4), lengthSize(.message));
     try testing.expectEqual(@as(usize, 2), lengthSize(.no));
     try testing.expect(lengthOk(.yes, 512) and !lengthOk(.yes, 513));

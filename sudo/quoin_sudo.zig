@@ -166,7 +166,7 @@ fn open(
     const conn = if (wants) connectAgent() else null;
     if (wants and (config.force_remote or forwarded(conn, g.uid))) {
         remote_stock = true;
-        gate = checkIn(true) catch {
+        gate = checkInOrNext(true) catch {
             if (conn) |s| s.close();
             return 1;
         };
@@ -176,11 +176,40 @@ fn open(
     }
     if (conn) |s| s.close();
     if (drop_failed or g.login or !config.local) return 1;
-    gate = checkIn(false) catch {
+    gate = checkInOrNext(false) catch {
         say(c.SUDO_CONV_ERROR_MSG, gate_not_running);
         return 1;
     };
     return 1;
+}
+
+/// How many times one sudo follows a gate's 'R' before it gives up.
+const max_restarts = 3;
+/// How many seconds a sudo told 'R' waits for the next gate to take its
+/// check-in: 30, or 2 in a test build. A gate that systemd restarts takes
+/// it at once: systemd holds the socket, and the connect waits there. A
+/// Mac's gate makes its socket again when launchd starts it, so the
+/// connect fails until then.
+const next_gate_seconds = config.next_gate_seconds;
+
+/// A check-in, and if the gate says 'R' to it, a check-in with the next.
+fn checkInOrNext(remote: bool) !fd.Sock {
+    return checkIn(remote) catch |e| {
+        if (e != error.Restart) return e;
+        return nextGate(remote) orelse error.NoCheckIn;
+    };
+}
+
+/// The next gate, after an 'R': a check-in, tried each second for
+/// next_gate_seconds, until a gate takes it. Null when none does. This
+/// waits for a gate to come back, never for an answer.
+fn nextGate(remote: bool) ?fd.Sock {
+    var tries: u32 = 0;
+    while (tries < next_gate_seconds) : (tries += 1) {
+        if (checkIn(remote)) |s| return s else |_| {}
+        fd.pause(1);
+    }
+    return null;
 }
 
 fn checkIn(remote: bool) !fd.Sock {
@@ -190,6 +219,7 @@ fn checkIn(remote: bool) !fd.Sock {
     var req: [15]u8 = undefined;
     try s.sendAll(wire.checkIn(&req, remote));
     const r = try readReply(s, .yes_no);
+    if (r.reply == .restart) return error.Restart;
     if (r.reply != .yes) return error.NoCheckIn;
     return s;
 }
@@ -197,7 +227,7 @@ fn checkIn(remote: bool) !fd.Sock {
 const Got = struct { reply: wire.Reply, body: []u8 };
 
 /// A reply: 'M' into request, the others into reply_buf, NUL-terminated
-/// after its body.
+/// after its body. An 'R' can come in place of any reply.
 fn readReply(s: fd.Sock, expect: wire.Expect) !Got {
     errdefer std.crypto.secureZero(u8, &reply_buf);
     var k: [1]u8 = undefined;
@@ -251,34 +281,82 @@ fn accept(
         errstr.* = "gate not running";
         return 0;
     };
-    const req = wire.approval(&request, links[0..g.links], user_info, settings, command_info, run_argv, run_envp, remote_check_in) catch {
-        errstr.* = "command too long for the gate";
-        return 0;
-    };
-    s.sendAll(req) catch return noAnswer(errstr);
-    if (remote_check_in) return remoteAnswer(s, errstr);
-    // Not reached on macOS, whose plugin makes no local check-in.
-    return if (config.local) localAnswer(s, user, errstr) else noAnswer(errstr);
+    var gs = s;
+    var restarts: u32 = 0;
+    while (true) {
+        // request holds an 'M' after a remote round, so the 'A' is made
+        // again for each gate.
+        const req = wire.approval(&request, links[0..g.links], user_info, settings, command_info, run_argv, run_envp, remote_check_in) catch {
+            errstr.* = "command too long for the gate";
+            return 0;
+        };
+        const got: Outcome = if (gs.sendAll(req)) |_|
+            (if (remote_check_in) remoteAnswer(gs, errstr) else if (config.local) localAnswer(gs, user, errstr) else .{ .done = noAnswer(errstr) })
+        else |_|
+            afterSendFailed(gs, errstr);
+        switch (got) {
+            .done => |v| return v,
+            .restart => {},
+        }
+        // The gate stops, for a restart: ask the next one again.
+        gs.close();
+        gate = null;
+        restarts += 1;
+        if (restarts > max_restarts) {
+            errstr.* = "the gate restarted too often while this sudo waited";
+            return 0;
+        }
+        say(c.SUDO_CONV_ERROR_MSG, "quoin-sudo: the gate restarted; asking the new gate");
+        gs = nextGate(remote_check_in) orelse {
+            errstr.* = "the gate stopped while this sudo waited, and did not come back";
+            return 0;
+        };
+        gate = gs;
+        if (remote_check_in and agent_conn == null) agent_conn = forwardedAgent(g.uid);
+    }
+}
+
+/// What a gate said to an 'A': sudo's answer, or 'R', to ask the next gate.
+const Outcome = union(enum) { done: c_int, restart };
+
+/// A send to the gate failed: it may have said 'R' and closed, which is
+/// still there to read.
+fn afterSendFailed(s: fd.Sock, errstr: [*c][*c]const u8) Outcome {
+    const r = readReply(s, .yes_no) catch return .{ .done = noAnswer(errstr) };
+    return if (r.reply == .restart) .restart else .{ .done = noAnswer(errstr) };
+}
+
+/// A new connection to the forwarded agent, as open made, for the next
+/// gate's question: the first was closed once the agent answered. Null
+/// when it cannot be made or is no forwarder's, and the next gate is then
+/// told the agent cannot be reached.
+fn forwardedAgent(uid: u32) ?fd.Sock {
+    const conn = connectAgent() orelse return null;
+    if (config.force_remote or forwarded(conn, uid)) return conn;
+    conn.close();
+    return null;
 }
 
 /// After a local 'A': the gate's answer, or a password to check and send
 /// back in a 'V', until the gate answers.
-fn localAnswer(s: fd.Sock, user: [*:0]const u8, errstr: [*c][*c]const u8) c_int {
+fn localAnswer(s: fd.Sock, user: [*:0]const u8, errstr: [*c][*c]const u8) Outcome {
     while (true) {
-        const r = readReply(s, .local) catch return noAnswer(errstr);
+        const r = readReply(s, .local) catch return .{ .done = noAnswer(errstr) };
         switch (r.reply) {
-            .yes, .no, .message => return answer(r),
+            .yes, .no, .message => return .{ .done = answer(r) },
+            .restart => return .restart,
             .password => {
                 const ok = verify(user, reply_buf[0..r.body.len :0]);
                 std.crypto.secureZero(u8, &reply_buf);
                 var v: [16]u8 = undefined;
-                s.sendAll(wire.verify(&v, ok)) catch return noAnswer(errstr);
+                s.sendAll(wire.verify(&v, ok)) catch return afterSendFailed(s, errstr);
             },
         }
     }
 }
 
-/// 'Y' prints a message it has and allows; 'N' prints its message and refuses.
+/// 'Y' prints a message it has and allows; 'N' prints its message and
+/// refuses.
 fn answer(r: Got) c_int {
     if (r.reply == .yes) {
         if (r.body.len > 0) say(c.SUDO_CONV_ERROR_MSG, @ptrCast(r.body.ptr));
@@ -291,19 +369,22 @@ fn answer(r: Got) c_int {
 /// After a remote 'A': the gate's 'M', the forwarded agent's signed
 /// answer in an 'S', and the gate's answer. A yes or a no to the 'A' is a
 /// rule's, and the agent is let go unasked.
-fn remoteAnswer(s: fd.Sock, errstr: [*c][*c]const u8) c_int {
-    const r = readReply(s, .remote) catch return noAnswer(errstr);
+fn remoteAnswer(s: fd.Sock, errstr: [*c][*c]const u8) Outcome {
+    const r = readReply(s, .remote) catch return .{ .done = noAnswer(errstr) };
+    if (r.reply == .restart) return .restart;
     if (r.reply != .message) {
         closeAgent();
-        return answer(r);
+        return .{ .done = answer(r) };
     }
-    const m = wire.signing(r.body) orelse return noAnswer(errstr);
+    const m = wire.signing(r.body) orelse return .{ .done = noAnswer(errstr) };
     const req = agentStep(m) catch {
         errstr.* = "cannot drop to the invoking user";
-        return 0;
+        return .{ .done = 0 };
     };
-    s.sendAll(req) catch return noAnswer(errstr);
-    return answer(readReply(s, .yes_no) catch return noAnswer(errstr));
+    s.sendAll(req) catch return afterSendFailed(s, errstr);
+    const a = readReply(s, .yes_no) catch return .{ .done = noAnswer(errstr) };
+    if (a.reply == .restart) return .restart;
+    return .{ .done = answer(a) };
 }
 
 /// The 'S' for `m`, asked in the quoin-sudo@quoin extension on the

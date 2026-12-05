@@ -146,12 +146,16 @@ const Peer = struct {
     listener: fd.testsock.Raw,
     path: []const u8,
     replies: []const []const u8,
+    /// A gate's: the replies of a second connection, the next gate's after
+    /// an 'R'. Its requests are kept after the first's, from again_from.
+    again: []const []const u8 = &.{},
+    again_from: usize = 0,
     /// stream: every reply at once, then EOF, whatever is asked.
     header: enum { gate, agent, stream },
     thread: std.Thread = undefined,
-    kinds: [4]u8 = @splat(0),
-    bodies: [4][8192]u8 = undefined,
-    lens: [4]usize = @splat(0),
+    kinds: [8]u8 = @splat(0),
+    bodies: [8][8192]u8 = undefined,
+    lens: [8]usize = @splat(0),
     n: usize = 0,
 
     fn start(p: *Peer) !void {
@@ -159,6 +163,16 @@ const Peer = struct {
     }
 
     fn serve(p: *Peer) void {
+        p.serveOne();
+        if (p.again.len > 0) {
+            p.replies = p.again;
+            p.again = &.{};
+            p.again_from = p.n;
+            p.serveOne();
+        }
+    }
+
+    fn serveOne(p: *Peer) void {
         const conn = fd.testsock.accept(p.listener) catch return;
         // The agent's end stays open, only shut for sending, until stop,
         // so the gate's end can see whether the plugin has closed its own.
@@ -171,7 +185,7 @@ const Peer = struct {
             while ((fd.testsock.read(conn, &b) catch 0) > 0) {}
             return;
         }
-        for (p.replies, 0..) |r, i| {
+        for (p.replies, p.n..) |r, i| {
             var h: [10]u8 = undefined;
             const hl: usize = if (p.header == .gate) 10 else 4;
             if (readFull(conn, h[0..hl]) != hl) return;
@@ -328,7 +342,12 @@ var agent_peer: Peer = undefined;
 /// open(), accept() and close() of a remote sudo against a gate and, unless
 /// `agent_replies` is null, an agent.
 fn run(gate_replies: []const []const u8, agent_replies: ?[]const []const u8, groups: ?[*:0]const u8) !Run {
-    gate_peer = .{ .listener = try listen(gate_path), .path = gate_path, .replies = gate_replies, .header = .gate };
+    return runAgain(gate_replies, &.{}, agent_replies, groups);
+}
+
+/// run, with a second gate connection that answers `again`.
+fn runAgain(gate_replies: []const []const u8, again: []const []const u8, agent_replies: ?[]const []const u8, groups: ?[*:0]const u8) !Run {
+    gate_peer = .{ .listener = try listen(gate_path), .path = gate_path, .replies = gate_replies, .again = again, .header = .gate };
     try gate_peer.start();
     const path = try agentPath();
     var with_agent: ?*Peer = null;
@@ -449,6 +468,23 @@ test "a yes or garbage after the 'S' is the gate's answer" {
     const g = try run(&.{ "Y\x00\x00", mReply(&mw2, &.{"key-b"}), "W\x00\x02pw" }, &.{ identities(&iw2), answerReply(&sw2) }, null);
     try testing.expectEqual(@as(c_int, 0), g.rc);
     try testing.expectEqualStrings("no answer from gate", std.mem.span(g.errstr));
+}
+
+test "an 'R' to the remote 'A' is followed: the next gate is asked again, and the agent answers it" {
+    var mw: Wire = .{};
+    var iw: Wire = .{};
+    var sw: Wire = .{};
+    const r = try runAgain(
+        &.{ "Y\x00\x00", "R\x00\x2bquoin-sudo: the gate restarts; asking again" },
+        &.{ "Y\x00\x00", mReply(&mw, &.{"key-b"}), "Y\x00\x00" },
+        &.{ identities(&iw), answerReply(&sw) },
+        null,
+    );
+    try testing.expectEqual(@as(c_int, 1), r.rc);
+    try testing.expectEqual(@as(usize, 2), r.gate.again_from);
+    try testing.expectEqualSlices(u8, "CACAS", r.gate.kinds[0..5]);
+    try testing.expectEqualSlices(u8, "m\x00\x00\x00\x00", r.gate.body(2));
+    try testing.expectEqualStrings("quoin-sudo: the gate restarted; asking the new gate", saidLine(0));
 }
 
 test "a drop that fails refuses before the agent is asked" {

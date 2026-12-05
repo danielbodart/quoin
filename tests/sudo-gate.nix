@@ -605,6 +605,19 @@ in
         assert rc == 0 and out.strip().splitlines()[-1] == "0", out
         assert len(events("question")) == asked + 1
 
+    with subtest("a gate restart while a sudo waits: the sudo is told R, asks the next gate, and runs"):
+        galley("never", "ok " + pw + " 0")
+        asked, closed = len(events("question")), len(events("close"))
+        done = notty_bg("restart", "sudo id -u")
+        wait_questions(asked + 1)
+        machine.succeed("systemctl restart quoin-sudo.service")
+        wait_closes(closed + 1)
+        rc, out = done()
+        assert rc == 0 and out.strip().splitlines()[-1] == "0", out
+        assert "quoin-sudo: the gate restarted; asking the new gate" in out, out
+        assert len(events("question")) == asked + 2
+        assert any(d.get("outcome") == "restart" for d in decisions()), decisions()
+
     with subtest("a crash-looping gate is given up on: its socket fails, so the sudo queued on it and the next say the gate is not running; tty sudo works"):
         stop_gate()
         machine.succeed("mkdir -p /run/systemd/system/quoin-sudo.service.d && "
