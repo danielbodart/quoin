@@ -2,7 +2,7 @@
 { pkgs, sudo ? pkgs.sudo }:
 let
   inherit (pkgs) lib;
-  zig = pkgs.zig_0_15;
+  zig = pkgs.zig_0_16;
   root = ../sudo;
 
   zigBuild = { pname, files, steps, flags ? "", deps ? false, passthru ? { } }:
@@ -40,7 +40,7 @@ let
       inherit root;
       fileset = lib.fileset.unions [ (root + "/build.zig") (root + "/build.zig.zon") ];
     };
-    hash = "sha256-GicN77r9Oh9xPqlIP5CS0/y2hSenxlM6thAiv1bjBW8=";
+    hash = "sha256-gST7XLDKEpGD7Pl4UXbm9NvslCDY8FTYdxTTivMTPuY=";
   };
 
   sources = map (f: root + "/${f}") [ "abi.zig" "fd.zig" "wire.zig" "chain.zig" "agent.zig" "ids.zig" "args.zig" "pam.zig" "quoin_sudo.zig" "quoin-sudo-pam.zig" "quoin-sudo-check-plugin.zig" "quoin-presence.zig" ];

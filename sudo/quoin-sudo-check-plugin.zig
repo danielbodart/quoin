@@ -5,8 +5,8 @@ const std = @import("std");
 const abi = @import("abi");
 const config = @import("config");
 
-pub fn main() u8 {
-    const args = std.os.argv;
+pub fn main(init: std.process.Init.Minimal) u8 {
+    const args = init.args.vector;
     if (args.len != 4) return fail("usage: quoin-sudo-check-plugin SO SYMBOL SUDO_VERSION", .{});
     const so, const symbol, const version = .{ args[1], args[2], std.mem.span(args[3]) };
     const lib = std.c.dlopen(so, .{ .NOW = true }) orelse return fail("cannot load {s}: {s}", .{ so, std.c.dlerror() orelse "" });
@@ -22,9 +22,6 @@ pub fn main() u8 {
 }
 
 fn fail(comptime fmt: []const u8, args: anytype) u8 {
-    var buf: [1024]u8 = undefined;
-    var w = std.fs.File.stderr().writer(&buf);
-    w.interface.print("quoin-sudo-check-plugin: " ++ fmt ++ "\n", args) catch return 1;
-    w.interface.flush() catch return 1;
+    std.debug.print("quoin-sudo-check-plugin: " ++ fmt ++ "\n", args);
     return 1;
 }

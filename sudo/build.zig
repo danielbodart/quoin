@@ -65,6 +65,7 @@ pub fn build(b: *std.Build) void {
                     .{ .name = "minish", .module = minish.module("minish") },
                     .{ .name = "plugin", .module = plugin(b, target, optimize, pm, cfg, false).root_module },
                     .{ .name = "abi", .module = pm.abi },
+                    .{ .name = "fd", .module = pm.fd },
                     .{ .name = "oracle", .module = opts.createModule() },
                 },
             }),
@@ -152,7 +153,7 @@ pub fn build(b: *std.Build) void {
             "bugs.zig:24:12: error: [store-violations-engine] use after close",
         }) |want| run.addCheck(.{ .expect_stdout_match = want });
         run.addCheck(.{ .expect_stdout_match = "Found 3 issue(s):\n" });
-        run.addCheck(.{ .expect_term = .{ .Exited = 1 } });
+        run.addCheck(.{ .expect_term = .{ .exited = 1 } });
         analyze_step.dependOn(&run.step);
     }
 }
@@ -343,7 +344,7 @@ fn checkPluginCases(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         run.addFileArg(c.so);
         run.addArgs(&.{ c.symbol, c.version });
         if (c.code == 0) run.addCheck(.{ .expect_stderr_exact = "" }) else run.addCheck(.{ .expect_stderr_match = c.stderr });
-        run.addCheck(.{ .expect_term = .{ .Exited = c.code } });
+        run.addCheck(.{ .expect_term = .{ .exited = c.code } });
         step.dependOn(&run.step);
     }
 }
@@ -396,6 +397,7 @@ fn darwin(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
                 .{ .name = "plugin", .module = darwinPlugin(b, target, optimize, t, test_cfg, false).root_module },
                 .{ .name = "abi", .module = t.abi },
                 .{ .name = "agent", .module = t.agent },
+                .{ .name = "fd", .module = t.fd },
                 .{ .name = "sudomsg", .module = t.sudomsg },
                 .{ .name = "config", .module = test_cfg },
             },

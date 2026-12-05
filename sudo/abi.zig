@@ -7,6 +7,9 @@
 const builtin = @import("builtin");
 
 pub const c = @cImport({
+    // glibc's fortified inlines, which Zig 0.16's translate-c turns into
+    // Zig that does not compile: none of them is called from here.
+    @cUndef("_FORTIFY_SOURCE");
     @cDefine("_GNU_SOURCE", {});
     @cInclude("unistd.h");
     @cInclude("grp.h");
@@ -17,8 +20,11 @@ pub const c = @cImport({
         @cInclude("security/pam_modules.h");
         @cInclude("sys/sysctl.h");
         @cInclude("dlfcn.h");
-        @cInclude("libproc.h");
     }
 });
+
+/// libproc.h's proc_pidpath, declared here: libproc.h brings in mach's
+/// message.h, whose bitfield structs Zig 0.16's translate-c cannot size.
+pub extern "c" fn proc_pidpath(pid: c_int, buffer: ?*anyopaque, buffersize: u32) c_int;
 
 pub const api_version: c_uint = (c.SUDO_API_VERSION_MAJOR << 16) | c.SUDO_API_VERSION_MINOR;

@@ -34,7 +34,7 @@ fn adopt(raw: i32) Error!Sock {
 }
 
 fn failed(rc: usize) bool {
-    return linux.E.init(rc) != .SUCCESS;
+    return linux.errno(rc) != .SUCCESS;
 }
 
 /// A connected unix stream socket.
@@ -64,7 +64,7 @@ pub const Sock = struct {
         var done: usize = 0;
         while (done < bytes.len) {
             const rc = linux.sendto(self.raw(), bytes[done..].ptr, bytes.len - done, linux.MSG.NOSIGNAL, null, 0);
-            switch (linux.E.init(rc)) {
+            switch (linux.errno(rc)) {
                 .SUCCESS => done += rc,
                 .INTR => {},
                 else => return error.Sys,
@@ -77,7 +77,7 @@ pub const Sock = struct {
         var done: usize = 0;
         while (done < buf.len) {
             const rc = linux.read(self.raw(), buf[done..].ptr, buf.len - done);
-            switch (linux.E.init(rc)) {
+            switch (linux.errno(rc)) {
                 .SUCCESS => {
                     if (rc == 0) return done;
                     done += rc;
@@ -121,7 +121,7 @@ pub const Listener = struct {
     pub fn accept(self: Listener) Error!Sock {
         while (true) {
             const rc = linux.accept4(live(self.slot, self.gen).raw, null, null, linux.SOCK.CLOEXEC);
-            switch (linux.E.init(rc)) {
+            switch (linux.errno(rc)) {
                 .SUCCESS => return adopt(@intCast(rc)),
                 .INTR, .CONNABORTED => {},
                 else => return error.Sys,
@@ -136,10 +136,10 @@ const listen_fds_start = 3;
 /// The one socket systemd passed this process, by LISTEN_PID and
 /// LISTEN_FDS (Accept=no), made close-on-exec, so no program PAM runs
 /// inherits it. error.Sys when it passed none, or more than one.
-pub fn systemdListener() Error!Listener {
-    const pid = std.fmt.parseInt(i32, std.posix.getenv("LISTEN_PID") orelse return error.Sys, 10) catch return error.Sys;
+pub fn systemdListener(env: std.process.Environ) Error!Listener {
+    const pid = std.fmt.parseInt(i32, env.getPosix("LISTEN_PID") orelse return error.Sys, 10) catch return error.Sys;
     if (pid != linux.getpid()) return error.Sys;
-    if (!std.mem.eql(u8, std.posix.getenv("LISTEN_FDS") orelse return error.Sys, "1")) return error.Sys;
+    if (!std.mem.eql(u8, env.getPosix("LISTEN_FDS") orelse return error.Sys, "1")) return error.Sys;
     if (failed(linux.fcntl(listen_fds_start, linux.F.SETFD, linux.FD_CLOEXEC))) return error.Sys;
     const s = try adopt(listen_fds_start);
     return .{ .slot = s.slot, .gen = s.gen };
@@ -188,7 +188,7 @@ pub fn readFile(path: [*:0]const u8, buf: []u8) ?[]u8 {
     var done: usize = 0;
     while (done < buf.len) {
         const n = linux.read(raw, buf[done..].ptr, buf.len - done);
-        switch (linux.E.init(n)) {
+        switch (linux.errno(n)) {
             .SUCCESS => {
                 if (n == 0) break;
                 done += n;
@@ -199,6 +199,101 @@ pub fn readFile(path: [*:0]const u8, buf: []u8) ?[]u8 {
     }
     return buf[0..done];
 }
+
+/// Raw unix sockets for the tests of this package, over the syscalls, as
+/// fd_darwin.zig's are over libc: Zig 0.16's std.posix has no socket calls.
+pub const testsock = struct {
+    pub const Raw = i32;
+
+    fn zpath(path: []const u8, buf: *[108:0]u8) [*:0]const u8 {
+        @memset(buf, 0);
+        @memcpy(buf[0..path.len], path);
+        return buf;
+    }
+
+    /// Removes the file at `path`: error.FileNotFound when there is none.
+    pub fn unlink(path: []const u8) error{ FileNotFound, Sys }!void {
+        var buf: [108:0]u8 = undefined;
+        if (path.len >= buf.len) return error.Sys;
+        return switch (linux.errno(linux.unlinkat(linux.AT.FDCWD, zpath(path, &buf), 0))) {
+            .SUCCESS => {},
+            .NOENT => error.FileNotFound,
+            else => error.Sys,
+        };
+    }
+
+    /// A socket listening at `path`, close-on-exec, after any stale one
+    /// there is removed.
+    pub fn listen(path: []const u8, backlog: u31) error{Sys}!Raw {
+        unlink(path) catch |err| if (err != error.FileNotFound) return error.Sys;
+        var addr: linux.sockaddr.un = .{ .path = @splat(0) };
+        if (path.len >= addr.path.len) return error.Sys;
+        @memcpy(addr.path[0..path.len], path);
+        const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+        if (failed(rc)) return error.Sys;
+        const l: Raw = @intCast(rc);
+        errdefer close(l);
+        if (failed(linux.bind(l, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) return error.Sys;
+        if (failed(linux.listen(l, backlog))) return error.Sys;
+        return l;
+    }
+
+    pub fn accept(l: Raw) error{Sys}!Raw {
+        while (true) {
+            const rc = linux.accept4(l, null, null, linux.SOCK.CLOEXEC);
+            switch (linux.errno(rc)) {
+                .SUCCESS => return @intCast(rc),
+                .INTR => {},
+                else => return error.Sys,
+            }
+        }
+    }
+
+    pub fn close(f: Raw) void {
+        _ = linux.close(f);
+    }
+
+    pub fn read(f: Raw, buf: []u8) error{Sys}!usize {
+        return recv(f, buf, 0);
+    }
+
+    pub fn recv(f: Raw, buf: []u8, flags: u32) error{Sys}!usize {
+        while (true) {
+            const rc = linux.recvfrom(f, buf.ptr, buf.len, flags, null, null);
+            switch (linux.errno(rc)) {
+                .SUCCESS => return rc,
+                .INTR => {},
+                else => return error.Sys,
+            }
+        }
+    }
+
+    pub fn write(f: Raw, bytes: []const u8) error{Sys}!usize {
+        while (true) {
+            const rc = linux.sendto(f, bytes.ptr, bytes.len, linux.MSG.NOSIGNAL, null, 0);
+            switch (linux.errno(rc)) {
+                .SUCCESS => return rc,
+                .INTR => {},
+                else => return error.Sys,
+            }
+        }
+    }
+
+    /// A connection waits on listener `l`.
+    pub fn readable(l: Raw) error{Sys}!bool {
+        var p = [_]linux.pollfd{.{ .fd = l, .events = linux.POLL.IN, .revents = 0 }};
+        const rc = linux.poll(&p, 1, 0);
+        if (failed(rc)) return error.Sys;
+        return rc > 0;
+    }
+
+    pub const SHUT = linux.SHUT;
+    pub const MSG = linux.MSG;
+
+    pub fn shutdown(f: Raw, how: i32) error{Sys}!void {
+        if (failed(linux.shutdown(f, how))) return error.Sys;
+    }
+};
 
 test "a closed handle is no longer live, and its slot is reused under a new generation" {
     var fds: [2]i32 = undefined;
@@ -217,29 +312,21 @@ test "a closed handle is no longer live, and its slot is reused under a new gene
 }
 
 test "a connect to a socket no one listens on is refused, and one queued when the listener closes is reset" {
-    std.posix.unlink("fd-test.sock") catch |err| std.debug.assert(err == error.FileNotFound);
-    defer std.posix.unlink("fd-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
-    const addr = try std.net.Address.initUnix("fd-test.sock");
-    const l = try std.posix.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-    try std.posix.bind(l, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(l, 1);
+    const l = try testsock.listen("fd-test.sock", 1);
+    defer testsock.unlink("fd-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
     const s = try connectUnix("fd-test.sock");
     defer s.close();
     try s.sendAll("x");
-    std.posix.close(l);
+    testsock.close(l);
     var b: [1]u8 = undefined;
     try std.testing.expectError(error.Sys, s.recvFull(&b));
     try std.testing.expectError(error.Sys, connectUnix("fd-test.sock"));
 }
 
 test "peerPid and peerUid are the listener's, this process for a listener of its own" {
-    std.posix.unlink("fd-peer-test.sock") catch |err| std.debug.assert(err == error.FileNotFound);
-    defer std.posix.unlink("fd-peer-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
-    const addr = try std.net.Address.initUnix("fd-peer-test.sock");
-    const l = try std.posix.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-    defer std.posix.close(l);
-    try std.posix.bind(l, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(l, 1);
+    const l = try testsock.listen("fd-peer-test.sock", 1);
+    defer testsock.unlink("fd-peer-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
+    defer testsock.close(l);
     const s = try connectUnix("fd-peer-test.sock");
     defer s.close();
     try std.testing.expectEqual(@as(u32, @intCast(linux.getpid())), try s.peerPid());
@@ -247,13 +334,9 @@ test "peerPid and peerUid are the listener's, this process for a listener of its
 }
 
 test "a connect to a listener whose backlog is full is refused, not waited on, and a connected socket blocks" {
-    std.posix.unlink("fd-full-test.sock") catch |err| std.debug.assert(err == error.FileNotFound);
-    defer std.posix.unlink("fd-full-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
-    const addr = try std.net.Address.initUnix("fd-full-test.sock");
-    const l = try std.posix.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-    defer std.posix.close(l);
-    try std.posix.bind(l, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(l, 0);
+    const l = try testsock.listen("fd-full-test.sock", 0);
+    defer testsock.unlink("fd-full-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
+    defer testsock.close(l);
     var held: [3]?Sock = @splat(null);
     defer for (held) |h| if (h) |x| x.close();
     var refused = false;

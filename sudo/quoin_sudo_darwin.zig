@@ -173,10 +173,17 @@ fn keepAgentPath(user_env: CArray) bool {
     return true;
 }
 
+/// The blocking, single-threaded Io of std's file calls: sudo's process
+/// has no main of ours to make one, and this one installs no signal
+/// handler.
+fn io() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
+}
+
 /// The listed keys from `path`, in agent.validKeys' form.
 fn loadKeys(path: [*:0]const u8) bool {
     var text: [64 << 10]u8 = undefined;
-    const body = std.fs.cwd().readFile(std.mem.span(path), &text) catch return false;
+    const body = std.Io.Dir.cwd().readFile(io(), std.mem.span(path), &text) catch return false;
     keys = sshkey.listed(body, &keys_buf) orelse return false;
     return true;
 }
@@ -275,7 +282,7 @@ fn approve(info: CArray, run_argv: CArray) c_int {
     if (hosts.len == 0) return refuse(&rec, "no host keys", "no host keys in /etc/ssh", null);
     rec.host_keys = hosts;
     var nonce: [sudomsg.nonce_size]u8 = undefined;
-    std.crypto.random.bytes(&nonce);
+    io().randomSecure(&nonce) catch return refuse(&rec, "nonce", "no randomness for the nonce", null);
     rec.nonce = &nonce;
     const n_links = chain.walk(chain.parentPid(), &links);
     for (links[0..n_links], message_links[0..n_links]) |*l, *out| {
@@ -390,10 +397,10 @@ fn ownHostKeys() []const []const u8 {
     var names: [max_keys][std.fs.max_name_bytes]u8 = undefined;
     var lens: [max_keys]usize = undefined;
     var count: usize = 0;
-    var dir = std.fs.cwd().openDir(config.host_keys_dir, .{ .iterate = true }) catch return host_keys[0..0];
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(io(), config.host_keys_dir, .{ .iterate = true }) catch return host_keys[0..0];
+    defer dir.close(io());
     var it = dir.iterate();
-    while (it.next() catch null) |e| {
+    while (it.next(io()) catch null) |e| {
         if (count == max_keys) break;
         if (!std.mem.startsWith(u8, e.name, "ssh_host_") or !std.mem.endsWith(u8, e.name, "_key.pub")) continue;
         if (e.name.len < "ssh_host__key.pub".len) continue;
@@ -407,7 +414,7 @@ fn ownHostKeys() []const []const u8 {
     var n: usize = 0;
     for (order[0..count]) |i| {
         var text: [8192]u8 = undefined;
-        const body = dir.readFile(names[i][0..lens[i]], &text) catch continue;
+        const body = dir.readFile(io(), names[i][0..lens[i]], &text) catch continue;
         const k = sshkey.line(body, &host_buf[n]) orelse continue;
         host_keys[n] = k;
         n += 1;
@@ -448,14 +455,14 @@ const Record = struct {
             line[w.end] = '\n';
             w.end += 1;
         };
-        const f = std.fs.cwd().createFile(config.log_path, .{ .truncate = false, .mode = 0o600 }) catch return;
-        defer f.close();
-        f.seekFromEnd(0) catch return;
-        f.writeAll(w.buffered()) catch return;
+        const f = std.Io.Dir.cwd().createFile(io(), config.log_path, .{ .truncate = false, .permissions = .fromMode(0o600) }) catch return;
+        defer f.close(io());
+        const end = f.length(io()) catch return;
+        f.writePositionalAll(io(), w.buffered(), end) catch return;
     }
 
     fn format(r: Record, w: *std.Io.Writer, outcome: []const u8, source: []const u8, reason: ?[]const u8) !void {
-        try w.print("time={d} level=INFO msg=decision remote=true pid={d}", .{ std.time.timestamp(), std.c.getpid() });
+        try w.print("time={d} level=INFO msg=decision remote=true pid={d}", .{ std.Io.Clock.real.now(io()).toSeconds(), std.c.getpid() });
         if (r.nonce) |n| try w.print(" nonce={x}", .{n});
         try w.writeAll(" host_keys=[");
         for (r.host_keys, 0..) |k, i| {

@@ -79,7 +79,7 @@ fn me() !Me {
 var agent_path_buf: [std.fs.max_path_bytes]u8 = undefined;
 
 fn agentPath() ![]const u8 {
-    const dir = try std.fs.cwd().realpath(".", &agent_path_buf);
+    const dir = agent_path_buf[0..try std.process.currentPath(testing.io, &agent_path_buf)];
     const tail = "/" ++ agent_name;
     @memcpy(agent_path_buf[dir.len..][0..tail.len], tail);
     return agent_path_buf[0 .. dir.len + tail.len];
@@ -105,34 +105,28 @@ fn close() void {
 
 // ---- the gate's and the agent's sides ----
 
-fn listen(path: []const u8) !std.posix.socket_t {
-    std.posix.unlink(path) catch {};
-    const s = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-    const addr = try std.net.Address.initUnix(path);
-    try std.posix.bind(s, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(s, 1);
-    return s;
+fn listen(path: []const u8) !fd.testsock.Raw {
+    return fd.testsock.listen(path, 1);
 }
 
-fn readFull(f: std.posix.socket_t, buf: []u8) usize {
+fn readFull(f: fd.testsock.Raw, buf: []u8) usize {
     var done: usize = 0;
     while (done < buf.len) {
-        const n = std.posix.read(f, buf[done..]) catch return done;
+        const n = fd.testsock.read(f, buf[done..]) catch return done;
         if (n == 0) return done;
         done += n;
     }
     return done;
 }
 
-fn pending(l: std.posix.socket_t) !bool {
-    var p = [_]std.posix.pollfd{.{ .fd = l, .events = std.posix.POLL.IN, .revents = 0 }};
-    return try std.posix.poll(&p, 0) > 0;
+fn pending(l: fd.testsock.Raw) !bool {
+    return fd.testsock.readable(l);
 }
 
 /// Answers each request on one connection with the next reply, keeping the
 /// kind and body of each.
 const Peer = struct {
-    listener: std.posix.socket_t,
+    listener: fd.testsock.Raw,
     path: []const u8,
     replies: []const []const u8,
     /// stream: every reply at once, then EOF, whatever is asked.
@@ -148,16 +142,16 @@ const Peer = struct {
     }
 
     fn serve(p: *Peer) void {
-        const conn = std.posix.accept(p.listener, null, null, std.posix.SOCK.CLOEXEC) catch return;
+        const conn = fd.testsock.accept(p.listener) catch return;
         // The agent's end stays open, only shut for sending, until stop,
         // so the gate's end can see whether the plugin has closed its own.
         if (p.header == .agent) agent_fd.store(conn, .release);
-        defer if (p.header == .agent) std.posix.shutdown(conn, .send) catch {} else std.posix.close(conn);
+        defer if (p.header == .agent) fd.testsock.shutdown(conn, fd.testsock.SHUT.WR) catch {} else fd.testsock.close(conn);
         if (p.header == .stream) {
-            for (p.replies) |r| _ = std.posix.write(conn, r) catch return;
-            std.posix.shutdown(conn, .send) catch return;
+            for (p.replies) |r| _ = fd.testsock.write(conn, r) catch return;
+            fd.testsock.shutdown(conn, fd.testsock.SHUT.WR) catch return;
             var b: [256]u8 = undefined;
-            while ((std.posix.read(conn, &b) catch 0) > 0) {}
+            while ((fd.testsock.read(conn, &b) catch 0) > 0) {}
             return;
         }
         for (p.replies, 0..) |r, i| {
@@ -170,11 +164,11 @@ const Peer = struct {
             if (p.header == .gate and p.kinds[i] == 'S') agent_closed_by_s = agentClosed();
             p.lens[i] = len;
             p.n = i + 1;
-            _ = std.posix.write(conn, r) catch return;
+            _ = fd.testsock.write(conn, r) catch return;
         }
         if (p.header == .agent) return;
         var b: [1]u8 = undefined;
-        while ((std.posix.read(conn, &b) catch 0) > 0) {}
+        while ((fd.testsock.read(conn, &b) catch 0) > 0) {}
     }
 
     fn body(p: *const Peer, i: usize) []const u8 {
@@ -185,10 +179,10 @@ const Peer = struct {
         p.thread.join();
         if (p.header == .agent) {
             const conn = agent_fd.swap(-1, .acq_rel);
-            if (conn >= 0) std.posix.close(conn);
+            if (conn >= 0) fd.testsock.close(conn);
         }
-        std.posix.close(p.listener);
-        std.posix.unlink(p.path) catch {};
+        fd.testsock.close(p.listener);
+        fd.testsock.unlink(p.path) catch {};
     }
 };
 
@@ -204,7 +198,7 @@ fn agentClosed() bool {
     const conn = agent_fd.load(.acquire);
     if (conn < 0) return false;
     var b: [1]u8 = undefined;
-    const n = std.posix.recv(conn, &b, std.posix.MSG.PEEK | std.posix.MSG.DONTWAIT) catch return false;
+    const n = fd.testsock.recv(conn, &b, fd.testsock.MSG.PEEK | fd.testsock.MSG.DONTWAIT) catch return false;
     return n == 0;
 }
 
@@ -291,13 +285,14 @@ const Ids = struct {
 };
 
 fn openFds(buf: *[64]i32) ![]i32 {
-    var dir = try std.fs.openDirAbsolute("/proc/self/fd", .{ .iterate = true });
-    defer dir.close();
+    const io = testing.io;
+    var dir = try std.Io.Dir.openDirAbsolute(io, "/proc/self/fd", .{ .iterate = true });
+    defer dir.close(io);
     var n: usize = 0;
     var it = dir.iterate();
-    while (try it.next()) |e| {
+    while (try it.next(io)) |e| {
         const v = try std.fmt.parseInt(i32, e.name, 10);
-        if (v == dir.fd) continue;
+        if (v == dir.handle) continue;
         buf[n] = v;
         n += 1;
     }
@@ -468,8 +463,8 @@ test "no SSH_AUTH_SOCK, a relative, empty or over-long one, no remote option or 
     };
     const l = try listen(gate_path);
     defer {
-        std.posix.close(l);
-        std.posix.unlink(gate_path) catch {};
+        fd.testsock.close(l);
+        fd.testsock.unlink(gate_path) catch {};
     }
     for (cases) |cs| {
         const envp = [_:null]?[*:0]const u8{ "HOME=/", cs.env };
@@ -484,7 +479,7 @@ test "no SSH_AUTH_SOCK, a relative, empty or over-long one, no remote option or 
 }
 
 test "a remote sudo with the gate down is stock, printing nothing" {
-    std.posix.unlink(gate_path) catch {};
+    fd.testsock.unlink(gate_path) catch {};
     const m = try me();
     const ui = [_:null]?[*:0]const u8{ m.user, m.uid, m.gid, m.groups };
     const opts = [_:null]?[*:0]const u8{ m.option, "remote" };
@@ -498,7 +493,7 @@ test "a remote sudo with the gate down is stock, printing nothing" {
 }
 
 test "property: open() returns 1 and never panics on a remote chain, whatever it is given" {
-    std.posix.unlink(gate_path) catch {};
+    fd.testsock.unlink(gate_path) catch {};
     try minish.check(testing.allocator, minish.gen.list(u8, minish.gen.int(u8), 0, 24), openAnything, .{ .num_runs = 2_000, .seed = 0x5d1 });
 }
 

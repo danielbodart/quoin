@@ -6,7 +6,7 @@
 { pkgs }:
 let
   inherit (pkgs) lib;
-  zig = pkgs.zig_0_15;
+  zig = pkgs.zig_0_16;
   root = ../sudo;
 
   sudoSrc = pkgs.fetchurl {

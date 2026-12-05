@@ -91,15 +91,14 @@ pub const max_exe_path = 4096;
 /// read, does not fit, or is a deleted file.
 pub fn exePath(pid: u32, buf: *[max_exe_path]u8) ?[]const u8 {
     const p: []const u8 = if (darwin) blk: {
-        const c = @import("abi").c;
-        const n = c.proc_pidpath(@intCast(pid), buf, buf.len);
+        const n = @import("abi").proc_pidpath(@intCast(pid), buf, buf.len);
         if (n <= 0) return null;
         break :blk buf[0..@intCast(n)];
     } else blk: {
         var path: [32]u8 = undefined;
         const linux = std.os.linux;
         const rc = linux.readlink(procPath(&path, pid, "exe"), buf, buf.len);
-        if (linux.E.init(rc) != .SUCCESS or rc == 0 or rc >= buf.len) return null;
+        if (linux.errno(rc) != .SUCCESS or rc == 0 or rc >= buf.len) return null;
         break :blk buf[0..rc];
     };
     if (std.mem.endsWith(u8, p, " (deleted)")) return null;
@@ -403,7 +402,7 @@ test "a KERN_PROCARGS2 command line is cut at max_cmdline" {
 test "exePath is the program a process runs, and null for no such process" {
     var buf: [max_exe_path]u8 = undefined;
     var self_buf: [max_exe_path]u8 = undefined;
-    const self = try std.fs.selfExePath(&self_buf);
+    const self = self_buf[0..try std.process.executablePath(std.testing.io, &self_buf)];
     const pid: u32 = @intCast(if (darwin) std.c.getpid() else std.os.linux.getpid());
     try testing.expectEqualStrings(self, exePath(pid, &buf).?);
     try testing.expect(exePath(std.math.maxInt(i32), &buf) == null);

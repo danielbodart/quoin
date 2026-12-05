@@ -3,8 +3,8 @@
 # release tag, by `zig fetch --save`, and works nix/sudo-zig.nix's zigDeps
 # hash out again from them: builds checks.sudo-zig with lib.fakeHash and writes
 # back the hash Nix reports. A dependency whose tags are named after the Zig
-# they build with (zwanzig's v0.15.x, for Zig 0.15) moves within that minor
-# only, as mise's tools move by patch, and none moves to a tag whose own
+# they build with (zwanzig's v0.15.x was, for Zig 0.15) moves within that
+# minor only, as mise's tools move by patch, and none moves to a tag whose own
 # minimum_zig_version is past our Zig's minor: a new Zig moves by hand, with
 # zig_0_NN in nix/sudo-zig.nix. The weekly update runs it, and the gate
 # builds sudo-zig's check, which takes both, before anything is committed.

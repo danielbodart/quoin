@@ -201,7 +201,7 @@ pub const Expect = enum { yes_no, local, remote };
 
 /// The reply kind in `b`, if `e` allows it.
 pub fn replyKind(b: u8, e: Expect) ?Reply {
-    const r = std.meta.intToEnum(Reply, b) catch return null;
+    const r = std.enums.fromInt(Reply, b) orelse return null;
     const ok = switch (r) {
         .no, .yes => true,
         .password => e == .local,

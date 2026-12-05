@@ -7,9 +7,11 @@ const fd = @import("fd");
 const wire = @import("wire");
 const config = @import("config");
 
-pub fn main() u8 {
-    const user = if (std.os.argv.len > 1) std.mem.span(std.os.argv[1]) else return 1;
-    return if (skip(std.posix.getenv("PAM_TTY"), std.posix.getenv("PAM_SERVICE"), std.posix.getenv("PAM_USER"), user)) 0 else 1;
+pub fn main(init: std.process.Init.Minimal) u8 {
+    const argv = init.args.vector;
+    const user = if (argv.len > 1) std.mem.span(argv[1]) else return 1;
+    const env = init.environ;
+    return if (skip(env.getPosix("PAM_TTY"), env.getPosix("PAM_SERVICE"), env.getPosix("PAM_USER"), user)) 0 else 1;
 }
 
 fn skip(tty: ?[]const u8, service: ?[]const u8, pam_user: ?[]const u8, user: []const u8) bool {
@@ -39,12 +41,10 @@ test "a tty, another service or another user skips nothing and asks no gate" {
 }
 
 test "a gate whose socket is closed, or no longer listened on, is no" {
-    std.posix.unlink(config.gate_path) catch |err| std.debug.assert(err == error.FileNotFound);
-    defer std.posix.unlink(config.gate_path) catch |err| std.debug.panic("unlink: {}", .{err});
+    fd.testsock.unlink(config.gate_path) catch |err| std.debug.assert(err == error.FileNotFound);
     try std.testing.expect(!(checkedIn() catch false));
-    const l = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-    const addr = try std.net.Address.initUnix(config.gate_path);
-    try std.posix.bind(l, &addr.any, addr.getOsSockLen());
-    std.posix.close(l);
+    const l = try fd.testsock.listen(config.gate_path, 1);
+    defer fd.testsock.unlink(config.gate_path) catch |err| std.debug.panic("unlink: {}", .{err});
+    fd.testsock.close(l);
     try std.testing.expect(!(checkedIn() catch false));
 }

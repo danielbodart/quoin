@@ -7,6 +7,7 @@ const minish = @import("minish");
 const plugin = @import("plugin");
 const c = @import("abi").c;
 const oracle = @import("oracle");
+const fd = @import("fd");
 const testing = std.testing;
 
 const gate_path = "quoin-sudo-test-gate.sock";
@@ -73,7 +74,7 @@ fn close() void {
 // ---- the gate's side ----
 
 const Gate = struct {
-    listener: std.posix.socket_t,
+    listener: fd.testsock.Raw,
     thread: std.Thread = undefined,
     replies: []const []const u8,
     kinds: [4]u8 = @splat(0),
@@ -85,8 +86,8 @@ const Gate = struct {
     }
 
     fn serve(g: *Gate) void {
-        const conn = std.posix.accept(g.listener, null, null, std.posix.SOCK.CLOEXEC) catch return;
-        defer std.posix.close(conn);
+        const conn = fd.testsock.accept(g.listener) catch return;
+        defer fd.testsock.close(conn);
         for (g.replies, 0..) |r, i| {
             var h: [10]u8 = undefined;
             if (readFull(conn, &h) != h.len) return;
@@ -103,17 +104,17 @@ const Gate = struct {
                 }
                 left -= n;
             }
-            _ = std.posix.write(conn, r) catch return;
+            _ = fd.testsock.write(conn, r) catch return;
         }
-        std.posix.shutdown(conn, .send) catch {};
+        fd.testsock.shutdown(conn, fd.testsock.SHUT.WR) catch {};
         var b: [1]u8 = undefined;
-        while ((std.posix.read(conn, &b) catch 0) > 0) {}
+        while ((fd.testsock.read(conn, &b) catch 0) > 0) {}
     }
 
-    fn readFull(fd: std.posix.socket_t, buf: []u8) usize {
+    fn readFull(f: fd.testsock.Raw, buf: []u8) usize {
         var done: usize = 0;
         while (done < buf.len) {
-            const n = std.posix.read(fd, buf[done..]) catch return done;
+            const n = fd.testsock.read(f, buf[done..]) catch return done;
             if (n == 0) return done;
             done += n;
         }
@@ -122,28 +123,24 @@ const Gate = struct {
 
     fn stop(g: *Gate) void {
         g.thread.join();
-        std.posix.close(g.listener);
-        std.posix.unlink(gate_path) catch {};
+        fd.testsock.close(g.listener);
+        fd.testsock.unlink(gate_path) catch {};
     }
 };
 
-fn listen() !std.posix.socket_t {
-    std.posix.unlink(gate_path) catch {};
-    const s = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-    const addr = try std.net.Address.initUnix(gate_path);
-    try std.posix.bind(s, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(s, 1);
-    return s;
+fn listen() !fd.testsock.Raw {
+    return fd.testsock.listen(gate_path, 1);
 }
 
 fn openFds(buf: *[64]i32) ![]i32 {
-    var dir = try std.fs.openDirAbsolute("/proc/self/fd", .{ .iterate = true });
-    defer dir.close();
+    const io = testing.io;
+    var dir = try std.Io.Dir.openDirAbsolute(io, "/proc/self/fd", .{ .iterate = true });
+    defer dir.close(io);
     var n: usize = 0;
     var it = dir.iterate();
-    while (try it.next()) |e| {
+    while (try it.next(io)) |e| {
         const v = try std.fmt.parseInt(i32, e.name, 10);
-        if (v == dir.fd) continue;
+        if (v == dir.handle) continue;
         buf[n] = v;
         n += 1;
     }
@@ -210,8 +207,8 @@ test "garbage, a message that is not printable, an 'M' to a local 'A' and a pass
 }
 
 test "a gate whose socket systemd no longer listens on is not running, and the command is refused" {
-    std.posix.close(try listen());
-    defer std.posix.unlink(gate_path) catch {};
+    fd.testsock.close(try listen());
+    defer fd.testsock.unlink(gate_path) catch {};
     const m = me();
     const ui = [_:null]?[*:0]const u8{ m.user, m.uid, "pid=1" };
     const opts = [_:null]?[*:0]const u8{m.option};
@@ -226,7 +223,7 @@ test "a gate whose socket systemd no longer listens on is not running, and the c
 }
 
 test "sudo's accept for a -l or -v the policy allowed passes silently, with no check-in" {
-    std.posix.unlink(gate_path) catch {};
+    fd.testsock.unlink(gate_path) catch {};
     const m = me();
     const ui = [_:null]?[*:0]const u8{ m.user, m.uid, "pid=1" };
     const opts = [_:null]?[*:0]const u8{m.option};
@@ -269,7 +266,7 @@ fn openNeverPanics(script: []const u8) !void {
 }
 
 test "property: open() returns 1 and never panics, whatever it is given" {
-    std.posix.unlink(gate_path) catch {};
+    fd.testsock.unlink(gate_path) catch {};
     try minish.check(testing.allocator, minish.gen.list(u8, minish.gen.int(u8), 0, 24), openNeverPanics, .{ .num_runs = 2_000, .seed = 0x5d0 });
 }
 
@@ -421,19 +418,17 @@ const Oracle = struct { mode: u32, optind: c_int };
 fn ask(argv: [:null]?[*:0]const u8) !?Oracle {
     var args: [64][]const u8 = undefined;
     for (argv, 0..) |a, i| args[i] = std.mem.span(a.?);
-    var child = std.process.Child.init(args[0..argv.len], testing.allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    const io = testing.io;
+    var child = try std.process.spawn(io, .{ .argv = args[0..argv.len], .stdin = .ignore, .stdout = .pipe, .stderr = .ignore });
     var out: [64 * 1024]u8 = undefined;
     var len: usize = 0;
     while (len < out.len) {
-        const n = try child.stdout.?.read(out[len..]);
-        if (n == 0) break;
-        len += n;
+        len += child.stdout.?.readStreaming(io, &.{out[len..]}) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
     }
-    _ = try child.wait();
+    _ = try child.wait(io);
     const marker = "\noracle mode=";
     const at = std.mem.lastIndexOf(u8, out[0..len], marker) orelse return null;
     var f = std.mem.tokenizeAny(u8, out[at + marker.len .. len], " \n");
@@ -463,8 +458,8 @@ fn agrees(script: []const u8) !void {
 test "property: the mode parse says -v or -l exactly when sudo's parse_args does" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    for (names) |n| try tmp.dir.symLink(oracle.path, n, .{});
-    names_dir = try tmp.dir.realpath(".", &names_buf);
+    for (names) |n| try tmp.dir.symLink(testing.io, oracle.path, n, .{});
+    names_dir = names_buf[0..try tmp.dir.realPath(testing.io, &names_buf)];
     try minish.check(testing.allocator, minish.gen.list(u8, minish.gen.int(u8), 0, 16), agrees, .{ .num_runs = 10_000, .seed = 0x50d0 });
 }
 

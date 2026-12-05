@@ -17,46 +17,42 @@ const std = @import("std");
 const config = @import("config");
 const sshkey = @import("sshkey");
 
-pub fn main() u8 {
-    const argv = std.os.argv;
+pub fn main(init: std.process.Init) u8 {
+    const io = init.io;
+    const argv = init.minimal.args.vector;
     if (argv.len != 5) return fail("usage: quoin-sudo-check-plugin PLUGIN SYMBOL PAM_MODULE KEYS", .{});
     const plugin, const symbol, const pam, const keys = .{ std.mem.span(argv[1]), std.mem.span(argv[2]), std.mem.span(argv[3]), std.mem.span(argv[4]) };
     if (std.c.geteuid() != 0) return fail("run as root, as sudo loads the plugin", .{});
-    for ([_][]const u8{ plugin, pam }) |path| {
+    for ([_][:0]const u8{ plugin, pam }) |path| {
         if (owned(path)) |why| return fail("{s}: {s}", .{ path, why });
-        if (!run(&.{ "/usr/bin/codesign", "--verify", "--strict", path })) return fail("{s}: its code signature does not verify", .{path});
+        if (!run(io, &.{ "/usr/bin/codesign", "--verify", "--strict", path })) return fail("{s}: its code signature does not verify", .{path});
     }
     var text: [64 << 10]u8 = undefined;
-    const body = std.fs.cwd().readFile(keys, &text) catch return fail("{s}: cannot read the remote keys", .{keys});
+    const body = std.Io.Dir.cwd().readFile(io, keys, &text) catch return fail("{s}: cannot read the remote keys", .{keys});
     var out: [32 << 10]u8 = undefined;
     _ = sshkey.listed(body, &out) orelse return fail("{s}: the remote keys do not parse, or one is not nistp256, nistp384 or ed25519", .{keys});
-    if (!run(&.{ config.loader, plugin, symbol, pam, keys })) return fail("{s} or {s} does not load as sudo would load it", .{ plugin, pam });
+    if (!run(io, &.{ config.loader, plugin, symbol, pam, keys })) return fail("{s} or {s} does not load as sudo would load it", .{ plugin, pam });
     return 0;
 }
 
 /// Why sudo would refuse to load `path`, or null.
-fn owned(path: []const u8) ?[]const u8 {
+fn owned(path: [:0]const u8) ?[]const u8 {
     if (path.len == 0 or path[0] != '/') return "not an absolute path";
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, 0) catch return "missing";
-    if (st.mode & std.posix.S.IFMT != std.posix.S.IFREG) return "not a regular file";
+    var st: std.c.Stat = undefined;
+    if (std.c.fstatat(std.c.AT.FDCWD, path, &st, 0) != 0) return "missing";
+    if (st.mode & std.c.S.IFMT != std.c.S.IFREG) return "not a regular file";
     if (st.uid != 0) return "not owned by root";
     if (st.mode & 0o022 != 0) return "group- or world-writable";
     return null;
 }
 
-fn run(cmd: []const []const u8) bool {
-    var buf: [16 << 10]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&buf);
-    var child = std.process.Child.init(cmd, fba.allocator());
-    child.stdin_behavior = .Ignore;
-    const term = child.spawnAndWait() catch return false;
-    return term == .Exited and term.Exited == 0;
+fn run(io: std.Io, cmd: []const []const u8) bool {
+    var child = std.process.spawn(io, .{ .argv = cmd, .stdin = .ignore }) catch return false;
+    const term = child.wait(io) catch return false;
+    return term == .exited and term.exited == 0;
 }
 
 fn fail(comptime fmt: []const u8, args: anytype) u8 {
-    var buf: [1024]u8 = undefined;
-    var w = std.fs.File.stderr().writer(&buf);
-    w.interface.print("quoin-sudo-check-plugin: " ++ fmt ++ "\n", args) catch return 1;
-    w.interface.flush() catch return 1;
+    std.debug.print("quoin-sudo-check-plugin: " ++ fmt ++ "\n", args);
     return 1;
 }

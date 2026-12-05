@@ -21,10 +21,11 @@ pub const max_secret = 1023;
 
 var secret_buf: [max_secret + 1]u8 = undefined;
 
-pub fn main() u8 {
-    if (std.os.argv.len != 3) return usage();
-    const user = std.os.argv[1];
-    const signer = std.fmt.parseInt(u32, std.mem.span(std.os.argv[2]), 10) catch return usage();
+pub fn main(init: std.process.Init.Minimal) u8 {
+    const argv = init.args.vector;
+    if (argv.len != 3) return usage();
+    const user = argv[1];
+    const signer = std.fmt.parseInt(u32, std.mem.span(argv[2]), 10) catch return usage();
     const pw = c.getpwnam(user);
     if (pw == null) {
         std.debug.print("quoin-presence: no user {s}\n", .{user});
@@ -34,7 +35,7 @@ pub fn main() u8 {
         std.debug.print("quoin-presence: {s} is uid 0, whose password is never checked\n", .{user});
         return 1;
     }
-    const l = fd.systemdListener() catch {
+    const l = fd.systemdListener(init.environ) catch {
         std.debug.print("quoin-presence: systemd passed no one socket\n", .{});
         return 1;
     };

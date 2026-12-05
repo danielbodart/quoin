@@ -199,8 +199,8 @@ fn ecdsaSig(comptime e: Ecdsa, out: []u8, sig: e.Ec.Signature) []u8 {
 
 test "an ecdsa signature over the message verifies, and over anything else, or from another key, does not" {
     inline for (ecdsas) |e| {
-        const kp = e.Ec.KeyPair.generate();
-        const other = e.Ec.KeyPair.generate();
+        const kp = e.Ec.KeyPair.generate(testing.io);
+        const other = e.Ec.KeyPair.generate(testing.io);
         var kb: [160]u8 = undefined;
         const key = ecdsaBlob(e, &kb, kp);
         var ob: [160]u8 = undefined;
@@ -217,7 +217,7 @@ test "an ecdsa signature over the message verifies, and over anything else, or f
 
 test "a nistp384 signature named nistp256, or a nistp256 point named nistp384, does not verify" {
     const e384 = ecdsas[1];
-    const kp = e384.Ec.KeyPair.generate();
+    const kp = e384.Ec.KeyPair.generate(testing.io);
     var kb: [160]u8 = undefined;
     const key = ecdsaBlob(e384, &kb, kp);
     var sb: [160]u8 = undefined;
@@ -228,7 +228,7 @@ test "a nistp384 signature named nistp256, or a nistp256 point named nistp384, d
     sshString(&wb, &wa, p256);
     sshString(&wb, &wa, sig[4 + p384.len + 4 ..]);
     try testing.expect(!verify(key, "m", wb[0..wa]));
-    const kp256 = ecdsas[0].Ec.KeyPair.generate();
+    const kp256 = ecdsas[0].Ec.KeyPair.generate(testing.io);
     var mb: [160]u8 = undefined;
     var ma: usize = 0;
     sshString(&mb, &ma, p384);

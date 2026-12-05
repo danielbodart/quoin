@@ -197,7 +197,7 @@ fn testFrame(out: []u8, kind: u8, parts: []const []const u8) []u8 {
 /// A test agent on a unix socket: reads one request, answers with the next
 /// canned reply, and records what it was sent.
 const TestAgent = struct {
-    listener: std.posix.socket_t,
+    listener: fd.testsock.Raw,
     path: []const u8,
     replies: []const []const u8,
     thread: std.Thread = undefined,
@@ -205,11 +205,7 @@ const TestAgent = struct {
     got_len: [2]usize = .{ 0, 0 },
 
     fn start(path: []const u8, replies: []const []const u8) !*TestAgent {
-        std.posix.unlink(path) catch |err| std.debug.assert(err == error.FileNotFound);
-        const l = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-        const addr = try std.net.Address.initUnix(path);
-        try std.posix.bind(l, &addr.any, addr.getOsSockLen());
-        try std.posix.listen(l, 1);
+        const l = try fd.testsock.listen(path, 1);
         const a = try testing.allocator.create(TestAgent);
         a.* = .{ .listener = l, .path = path, .replies = replies };
         a.thread = try std.Thread.spawn(.{}, serve, .{a});
@@ -217,22 +213,22 @@ const TestAgent = struct {
     }
 
     fn serve(a: *TestAgent) void {
-        const conn = std.posix.accept(a.listener, null, null, std.posix.SOCK.CLOEXEC) catch return;
-        defer std.posix.close(conn);
+        const conn = fd.testsock.accept(a.listener) catch return;
+        defer fd.testsock.close(conn);
         for (a.replies, 0..) |reply, i| {
             var h: [4]u8 = undefined;
             if (readFull(conn, &h) != 4) return;
             const len = std.mem.readInt(u32, &h, .big);
             if (len > a.got[i].len or readFull(conn, a.got[i][0..len]) != len) return;
             a.got_len[i] = len;
-            _ = std.posix.write(conn, reply) catch return;
+            _ = fd.testsock.write(conn, reply) catch return;
         }
     }
 
-    fn readFull(f: std.posix.socket_t, buf: []u8) usize {
+    fn readFull(f: fd.testsock.Raw, buf: []u8) usize {
         var done: usize = 0;
         while (done < buf.len) {
-            const n = std.posix.read(f, buf[done..]) catch return done;
+            const n = fd.testsock.read(f, buf[done..]) catch return done;
             if (n == 0) return done;
             done += n;
         }
@@ -241,8 +237,8 @@ const TestAgent = struct {
 
     fn stop(a: *TestAgent) void {
         a.thread.join();
-        std.posix.close(a.listener);
-        std.posix.unlink(a.path) catch |err| std.debug.panic("unlink: {}", .{err});
+        fd.testsock.close(a.listener);
+        fd.testsock.unlink(a.path) catch |err| std.debug.panic("unlink: {}", .{err});
         testing.allocator.destroy(a);
     }
 };

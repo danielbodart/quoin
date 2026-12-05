@@ -157,7 +157,7 @@ design, written while these lived in frisket, is
   `quoin-signer`, `quoin-sudo` and `quoin-courier`) and the test tools
   `fakegalley` and `agenttamper`, which are the release's own static
   binaries, fetched by hash, not built again; `quoin-sudo-plugin`, built
-  from source by nixpkgs (nixos-26.05, Zig 0.15) against the host's sudo and
+  from source by nixpkgs (nixos-26.05, Zig 0.16) against the host's sudo and
   PAM, and in the `danielbodart` Cachix cache; `quoin-presence`, the
   signer's password check, built from source the same way; `nixosModules.default` (the
   signer, the sudo gate and the policy), each also on its own, and

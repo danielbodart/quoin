@@ -36,11 +36,10 @@ fn applies(rule: Rule, name: []const u8) bool {
     };
 }
 
-pub fn main() !void {
-    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const args = try std.process.argsAlloc(a);
+pub fn main(init: std.process.Init) !void {
+    const a = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(a);
 
     var skips: std.ArrayList([]const u8) = .empty;
     var names: std.ArrayList([]const u8) = .empty;
@@ -48,22 +47,22 @@ pub fn main() !void {
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--skip") and i + 1 < args.len) {
             i += 1;
-            try skips.append(a, std.mem.trimRight(u8, args[i], "/"));
+            try skips.append(a, std.mem.trimEnd(u8, args[i], "/"));
             continue;
         }
-        const p = std.mem.trimRight(u8, args[i], "/");
-        const st = try std.fs.cwd().statFile(p);
+        const p = std.mem.trimEnd(u8, args[i], "/");
+        const st = try std.Io.Dir.cwd().statFile(io, p, .{});
         if (st.kind != .directory) {
             try names.append(a, p);
             continue;
         }
-        var dir = try std.fs.cwd().openDir(p, .{ .iterate = true });
-        defer dir.close();
+        var dir = try std.Io.Dir.cwd().openDir(io, p, .{ .iterate = true });
+        defer dir.close(io);
         var walk = try dir.walk(a);
         defer walk.deinit();
-        while (try walk.next()) |e| {
+        while (try walk.next(io)) |e| {
             if (e.kind != .file or !std.mem.endsWith(u8, e.path, ".zig")) continue;
-            if (std.mem.startsWith(u8, e.path, ".zig-cache/") or std.mem.startsWith(u8, e.path, "zig-out/")) continue;
+            if (std.mem.startsWith(u8, e.path, ".zig-cache/") or std.mem.startsWith(u8, e.path, "zig-out/") or std.mem.startsWith(u8, e.path, "zig-pkg/")) continue;
             const skipped = for (skips.items) |s| {
                 if (std.mem.startsWith(u8, e.path, s) and e.path.len > s.len and e.path[s.len] == '/') break true;
             } else false;
@@ -77,11 +76,11 @@ pub fn main() !void {
     }.lt);
 
     var out_buf: [4096]u8 = undefined;
-    var w = std.fs.File.stdout().writer(&out_buf);
+    var w = std.Io.File.stdout().writer(io, &out_buf);
     const out = &w.interface;
     var findings: usize = 0;
     for (names.items) |name| {
-        const src = try std.fs.cwd().readFileAllocOptions(a, name, 16 << 20, null, .of(u8), 0);
+        const src = try std.Io.Dir.cwd().readFileAllocOptions(io, name, a, .limited(16 << 20), .of(u8), 0);
         findings += try lint(a, out, name, src);
     }
     try out.flush();

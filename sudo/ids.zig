@@ -214,13 +214,9 @@ var own_groups: [max_groups]u32 = undefined;
 
 test "a connect as this process's own ids leaves every id as it was" {
     const before = Ids.read(Libc, &own_groups).?;
-    std.posix.unlink("ids-test.sock") catch |err| std.debug.assert(err == error.FileNotFound);
-    defer std.posix.unlink("ids-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
-    const l = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-    defer std.posix.close(l);
-    const addr = try std.net.Address.initUnix("ids-test.sock");
-    try std.posix.bind(l, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(l, 1);
+    const l = try fd.testsock.listen("ids-test.sock", 1);
+    defer fd.testsock.unlink("ids-test.sock") catch |err| std.debug.panic("unlink: {}", .{err});
+    defer fd.testsock.close(l);
     const s = try connectAs(Libc, "ids-test.sock", before.uid[0], before.gid[0], before.groups);
     s.close();
     var after_buf: [max_groups]u32 = undefined;

@@ -161,7 +161,7 @@
             # swtpm and ssh-keygen, for the TPM and SSHSIG tests, which skip
             # without them unless QUOIN_REQUIRE_SWTPM or
             # QUOIN_REQUIRE_SSH_KEYGEN says to fail; zig, for sudo/.
-            packages = [ (go pkgs) pkgs.gopls pkgs.golangci-lint pkgs.swtpm pkgs.openssh pkgs.zig_0_15 ];
+            packages = [ (go pkgs) pkgs.gopls pkgs.golangci-lint pkgs.swtpm pkgs.openssh pkgs.zig_0_16 ];
             # The same setting the release is built with (scripts/build.sh),
             # so a `go build` in the shell produces a static binary rather
             # than a dynamically linked one that works here and nowhere else.

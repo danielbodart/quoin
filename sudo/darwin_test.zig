@@ -11,6 +11,7 @@ const std = @import("std");
 const plugin = @import("plugin");
 const c = @import("abi").c;
 const agent = @import("agent");
+const fd = @import("fd");
 const sudomsg = @import("sudomsg");
 const config = @import("config");
 const testing = std.testing;
@@ -58,7 +59,7 @@ fn me() !Me {
     }
     const uid = c.getuid();
     var cwd: [std.fs.max_path_bytes]u8 = undefined;
-    const here = try std.fs.cwd().realpath(".", &cwd);
+    const here = cwd[0..try std.process.currentPath(testing.io, &cwd)];
     return .{
         .user = z(0, "user=tester{d}", .{uid}),
         .uid = z(1, "uid={d}", .{uid}),
@@ -228,7 +229,7 @@ fn signature(out: []u8, kp: Ec.KeyPair, data: []const u8) ?[]u8 {
 /// One agent connection: identities, then the extension request answered
 /// as `answer` says; the message it was asked kept.
 const Agent = struct {
-    listener: std.posix.socket_t,
+    listener: fd.testsock.Raw,
     answer: Answer,
     thread: std.Thread = undefined,
     message: [8192]u8 = undefined,
@@ -241,7 +242,7 @@ const Agent = struct {
         a.thread = try std.Thread.spawn(.{}, serve, .{a});
     }
 
-    fn frame(conn: std.posix.socket_t, buf: []u8) ?[]u8 {
+    fn frame(conn: fd.testsock.Raw, buf: []u8) ?[]u8 {
         var h: [4]u8 = undefined;
         if (readFull(conn, &h) != 4) return null;
         const len = std.mem.readInt(u32, &h, .big);
@@ -249,17 +250,17 @@ const Agent = struct {
         return buf[0..len];
     }
 
-    fn send(conn: std.posix.socket_t, body: []const u8) void {
+    fn send(conn: fd.testsock.Raw, body: []const u8) void {
         var h: [4]u8 = undefined;
         std.mem.writeInt(u32, &h, @intCast(body.len), .big);
-        _ = std.posix.write(conn, &h) catch return;
-        _ = std.posix.write(conn, body) catch return;
+        _ = fd.testsock.write(conn, &h) catch return;
+        _ = fd.testsock.write(conn, body) catch return;
     }
 
     fn serve(a: *Agent) void {
-        const conn = std.posix.accept(a.listener, null, null, 0) catch return;
+        const conn = fd.testsock.accept(a.listener) catch return;
         a.conn.store(conn, .release);
-        defer std.posix.shutdown(conn, .send) catch {};
+        defer fd.testsock.shutdown(conn, fd.testsock.SHUT.WR) catch {};
         var buf: [16384]u8 = undefined;
         _ = frame(conn, &buf) orelse return;
         var ids: [256]u8 = undefined;
@@ -309,31 +310,24 @@ const Agent = struct {
     }
 };
 
-fn readFull(f: std.posix.socket_t, buf: []u8) usize {
+fn readFull(f: fd.testsock.Raw, buf: []u8) usize {
     var done: usize = 0;
     while (done < buf.len) {
-        const n = std.posix.read(f, buf[done..]) catch return done;
+        const n = fd.testsock.read(f, buf[done..]) catch return done;
         if (n == 0) return done;
         done += n;
     }
     return done;
 }
 
-fn listen() !std.posix.socket_t {
-    std.posix.unlink(agent_name) catch {};
-    const s = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
-    const addr = try std.net.Address.initUnix(agent_name);
-    try std.posix.bind(s, &addr.any, addr.getOsSockLen());
-    try std.posix.listen(s, 1);
-    return s;
+fn listen() !fd.testsock.Raw {
+    return fd.testsock.listen(agent_name, 1);
 }
 
 // ---- the fixture ----
 
 fn writeFile(path: []const u8, body: []const u8) !void {
-    const f = try std.fs.cwd().createFile(path, .{});
-    defer f.close();
-    try f.writeAll(body);
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = body });
 }
 
 fn keyLine(out: []u8, kp: Ec.KeyPair) ![]u8 {
@@ -346,14 +340,14 @@ fn keyLine(out: []u8, kp: Ec.KeyPair) ![]u8 {
 /// The listed key, two host keys in quoin-sudo-test-host (b named after a,
 /// so name order is a then b) and an empty log.
 fn fixture() !void {
-    listed_kp = Ec.KeyPair.generate();
-    other_kp = Ec.KeyPair.generate();
+    listed_kp = Ec.KeyPair.generate(testing.io);
+    other_kp = Ec.KeyPair.generate(testing.io);
     var lb: [300]u8 = undefined;
     try writeFile("quoin-sudo-test-keys", try keyLine(&lb, listed_kp));
-    std.fs.cwd().deleteTree(config.host_keys_dir) catch {};
-    try std.fs.cwd().makePath(config.host_keys_dir);
+    std.Io.Dir.cwd().deleteTree(testing.io, config.host_keys_dir) catch {};
+    try std.Io.Dir.cwd().createDirPath(testing.io, config.host_keys_dir);
     var hb: [300]u8 = undefined;
-    const host_kp = Ec.KeyPair.generate();
+    const host_kp = Ec.KeyPair.generate(testing.io);
     host_blob = blob(&host_blob_buf, host_kp);
     try writeFile(config.host_keys_dir ++ "/ssh_host_ecdsa_key.pub", try keyLine(&hb, host_kp));
     try writeFile(config.host_keys_dir ++ "/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE7wrGycGisT+fHX2DD9ohFP+IzDJOQ4cqprClYHszBR host\n");
@@ -371,8 +365,8 @@ fn fingerprint(out: *[64]u8, b: []const u8) []const u8 {
 }
 
 fn lastRecord(buf: []u8) ![]const u8 {
-    const all = try std.fs.cwd().readFile(config.log_path, buf);
-    const trimmed = std.mem.trimRight(u8, all, "\n");
+    const all = try std.Io.Dir.cwd().readFile(testing.io, config.log_path, buf);
+    const trimmed = std.mem.trimEnd(u8, all, "\n");
     return trimmed[(if (std.mem.lastIndexOfScalar(u8, trimmed, '\n')) |i| i + 1 else 0)..];
 }
 
@@ -394,12 +388,12 @@ fn armedSudo(answer: Answer) !struct { accepted: c_int, agent: *Agent, closed_by
     const conn = a.conn.load(.acquire);
     if (conn >= 0) {
         var b: [1]u8 = undefined;
-        closed_by_accept = (std.posix.recv(conn, &b, std.posix.MSG.PEEK | std.posix.MSG.DONTWAIT) catch 1) == 0;
-        std.posix.close(conn);
+        closed_by_accept = (fd.testsock.recv(conn, &b, fd.testsock.MSG.PEEK | fd.testsock.MSG.DONTWAIT) catch 1) == 0;
+        fd.testsock.close(conn);
     }
     close();
-    std.posix.close(l);
-    std.posix.unlink(agent_name) catch {};
+    fd.testsock.close(l);
+    fd.testsock.unlink(agent_name) catch {};
     return .{ .accepted = got, .agent = a, .closed_by_accept = closed_by_accept };
 }
 
@@ -522,7 +516,7 @@ test "a refusal, and every failure once armed, refuses rather than falling back 
 test "an armed sudo whose agent is not there refuses" {
     try fixture();
     const m = try me();
-    std.posix.unlink(agent_name) catch {};
+    fd.testsock.unlink(agent_name) catch {};
     try testing.expectEqual(@as(c_int, 1), open(m, .{}));
     try testing.expectEqual(@as(c_int, 1), plugin.quoin_sudo_armed());
     try testing.expectEqual(@as(c_int, 0), accept());
