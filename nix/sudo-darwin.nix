@@ -35,7 +35,7 @@ in
     remoteKeys = mkOption {
       type = types.listOf (types.strMatching "[^\n]+");
       default = [ ];
-      description = "SSH public key lines, nistp256 or ed25519, whose signed answer approves forUser's remote sudo with no tty (`ssh -A host sudo x`); empty is remote mode off, which on a Mac is every sudo stock.";
+      description = "SSH public key lines, nistp256, nistp384 or ed25519, whose signed answer approves forUser's remote sudo with no tty (`ssh -A host sudo x`); empty is remote mode off, which on a Mac is every sudo stock.";
     };
   };
 

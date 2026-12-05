@@ -2,7 +2,9 @@ package tpmkey
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -116,9 +118,11 @@ func sign(t *testing.T, tp *TPM, k *Key) ([]byte, []byte, error) {
 	t.Helper()
 	data := make([]byte, 64)
 	rand.Read(data)
-	sum := sha256.Sum256(data)
-	sig, err := tp.sign(k, sum[:])
-	return sum[:], sig, err
+	h := hashOf(k.Public.Curve).New()
+	h.Write(data)
+	sum := h.Sum(nil)
+	sig, err := tp.sign(k, sum)
+	return sum, sig, err
 }
 
 func mustSign(t *testing.T, tp *TPM, k *Key) {
@@ -162,11 +166,28 @@ func TestAStockKeygenFileLoadsAndSigns(t *testing.T) {
 	mustSign(t, s.tpm(nil), k)
 }
 
+func TestAStockKeygenP384FileLoadsAndSigns(t *testing.T) {
+	s := startSwtpm(t)
+	dir := t.TempDir()
+	stockKey(t, s, dir, "id_ecdsa.tpm", tpm2.TPMAlgECC, 384)
+	k := loadOne(t, dir)
+	if k.Public.Curve != elliptic.P384() {
+		t.Fatalf("curve %s", k.Public.Curve.Params().Name)
+	}
+	mustSign(t, s.tpm(nil), k)
+}
+
 func TestASignatureVerifiesWithTheKeysPublicKey(t *testing.T) {
+	for curve, algo := range map[Curve]string{P256: ssh.KeyAlgoECDSA256, P384: ssh.KeyAlgoECDSA384} {
+		t.Run(string(curve), func(t *testing.T) { signsAndVerifies(t, curve, algo) })
+	}
+}
+
+func signsAndVerifies(t *testing.T, curve Curve, algo string) {
 	s := startSwtpm(t)
 	dir := t.TempDir()
 	tp := s.tpm(nil)
-	if _, err := Generate(tp, dir, "dan@dan-desktop", false); err != nil {
+	if _, err := Generate(tp, dir, "dan@dan-desktop", curve, false); err != nil {
 		t.Fatal(err)
 	}
 	line, err := os.ReadFile(filepath.Join(dir, "id_ecdsa.pub"))
@@ -177,7 +198,7 @@ func TestASignatureVerifiesWithTheKeysPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if comment != "dan@dan-desktop" || pub.Type() != ssh.KeyAlgoECDSA256 {
+	if comment != "dan@dan-desktop" || pub.Type() != algo {
 		t.Fatalf("pub file %q", line)
 	}
 
@@ -193,6 +214,65 @@ func TestASignatureVerifiesWithTheKeysPublicKey(t *testing.T) {
 	}
 	if err := pub.Verify(data, sig); err != nil {
 		t.Fatalf("the signature does not verify with the .pub: %v", err)
+	}
+}
+
+// swtpm always has P-384: libtpms refuses a profile without it. So the
+// choice for a TPM with P-256 only, as the server's, is tested alone.
+func TestAutoIsP384OnATPMThatHasIt(t *testing.T) {
+	s := startSwtpm(t)
+	tp := s.tpm(nil)
+	k, err := Generate(tp, t.TempDir(), "", Auto, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Public.Curve != elliptic.P384() {
+		t.Fatalf("auto made %s, want P-384", k.Public.Curve.Params().Name)
+	}
+	mustSign(t, tp, k)
+}
+
+func TestAutoIsP384OnlyWithBothTheCurveAndSHA384(t *testing.T) {
+	both := []tpm2.TPMECCCurve{tpm2.TPMECCNistP256, tpm2.TPMECCNistP384}
+	p256 := []tpm2.TPMECCCurve{tpm2.TPMECCNistP256, tpm2.TPMECCBNP256}
+	for _, c := range []struct {
+		curves []tpm2.TPMECCCurve
+		sha384 bool
+		want   Curve
+	}{{both, true, P384}, {both, false, P256}, {p256, true, P256}, {p256, false, P256}} {
+		if got := autoCurve(c.curves, c.sha384); got != c.want {
+			t.Errorf("%v, SHA-384 %v: %s, want %s", c.curves, c.sha384, got, c.want)
+		}
+	}
+}
+
+func TestACurveIsAutoP256OrP384(t *testing.T) {
+	for _, s := range []string{"auto", "p256", "p384"} {
+		if c, err := ParseCurve(s); err != nil || string(c) != s {
+			t.Errorf("%s: %v, %v", s, c, err)
+		}
+	}
+	for _, s := range []string{"", "p521", "P384", "nistp384"} {
+		if _, err := ParseCurve(s); err == nil {
+			t.Errorf("%q parsed", s)
+		}
+	}
+}
+
+func TestAKeySignsOnlyWithItsCurvesHash(t *testing.T) {
+	s := startSwtpm(t)
+	tp := s.tpm(nil)
+	for curve, wrong := range map[Curve]crypto.Hash{P256: crypto.SHA384, P384: crypto.SHA256} {
+		dir := t.TempDir()
+		if _, err := Generate(tp, dir, "", curve, false); err != nil {
+			t.Fatal(err)
+		}
+		k := loadOne(t, dir)
+		h := wrong.New()
+		h.Write([]byte("x"))
+		if _, err := k.Signer(tp).Sign(rand.Reader, h.Sum(nil), wrong); err == nil {
+			t.Errorf("a %s key signed a %v digest", curve, wrong)
+		}
 	}
 }
 
@@ -250,7 +330,7 @@ func TestAClearedTPMSaysClearedNotCorrupt(t *testing.T) {
 	s := startSwtpm(t)
 	dir := t.TempDir()
 	tp := s.tpm(nil)
-	if _, err := Generate(tp, dir, "", false); err != nil {
+	if _, err := Generate(tp, dir, "", P256, false); err != nil {
 		t.Fatal(err)
 	}
 	k := loadOne(t, dir)
@@ -277,7 +357,7 @@ func TestLockoutIsNamedAndNotRetried(t *testing.T) {
 	dir := t.TempDir()
 	var opens int
 	tp := s.tpm(&opens)
-	if _, err := Generate(tp, dir, "", false); err != nil {
+	if _, err := Generate(tp, dir, "", P256, false); err != nil {
 		t.Fatal(err)
 	}
 	k := loadOne(t, dir)
@@ -319,7 +399,7 @@ func TestNoDAFlagSetsTheAttribute(t *testing.T) {
 	tp := s.tpm(nil)
 	for _, noDA := range []bool{false, true} {
 		dir := t.TempDir()
-		if _, err := Generate(tp, dir, "", noDA); err != nil {
+		if _, err := Generate(tp, dir, "", P256, noDA); err != nil {
 			t.Fatal(err)
 		}
 		k := loadOne(t, dir)
@@ -337,7 +417,7 @@ func TestTheCachedParentIsRebuiltAfterATPMRestart(t *testing.T) {
 	s := startSwtpm(t)
 	dir := t.TempDir()
 	tp := s.tpm(nil)
-	if _, err := Generate(tp, dir, "", false); err != nil {
+	if _, err := Generate(tp, dir, "", P256, false); err != nil {
 		t.Fatal(err)
 	}
 	k := loadOne(t, dir)
@@ -350,7 +430,7 @@ func TestSigningDoesNotLeakFileDescriptorsOrTransientObjects(t *testing.T) {
 	s := startSwtpm(t)
 	dir := t.TempDir()
 	tp := s.tpm(nil)
-	if _, err := Generate(tp, dir, "", false); err != nil {
+	if _, err := Generate(tp, dir, "", P256, false); err != nil {
 		t.Fatal(err)
 	}
 	k := loadOne(t, dir)

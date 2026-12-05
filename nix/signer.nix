@@ -134,6 +134,15 @@ in
         default.
       '';
     };
+    keyCurve = mkOption {
+      type = types.enum [ "auto" "p256" "p384" ];
+      default = "auto";
+      description = ''
+        The curve of the key quoin-signer-keygen makes. auto is p384 when
+        the TPM has P-384 and SHA-384, else p256. Keys already made stay as
+        they are; the signer takes both.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -273,7 +282,7 @@ in
       description = "quoin-signer: a new key in the TPM, in /var/lib/quoin-signer/new";
       serviceConfig = tpm // {
         Type = "oneshot";
-        ExecStart = utils.escapeSystemdExecArgs [ signer "keygen" "-out" "/var/lib/quoin-signer/new" "-comment" "${cfg.forUser}@${config.networking.hostName}" ];
+        ExecStart = utils.escapeSystemdExecArgs [ signer "keygen" "-out" "/var/lib/quoin-signer/new" "-comment" "${cfg.forUser}@${config.networking.hostName}" "-curve" cfg.keyCurve ];
         StateDirectory = [ "quoin-signer" "quoin-signer/new" ];
         StateDirectoryMode = "0700";
       };

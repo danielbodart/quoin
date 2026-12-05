@@ -1,7 +1,7 @@
 // Package tpmkey holds SSH keys in the TPM, in stock ssh-tpm-agent's file
-// format: ECDSA P-256, empty auth, under the transient H-2 ECC primary of the
-// owner hierarchy. It is the only importer of go-tpm. It never touches a
-// persistent handle.
+// format: ECDSA P-256 or P-384, empty auth, under the transient H-2 ECC
+// primary of the owner hierarchy. It is the only importer of go-tpm. It never
+// touches a persistent handle.
 package tpmkey
 
 import (
@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -78,17 +79,32 @@ func loadFile(path string) (*Key, error) {
 		return nil, err
 	}
 	if pub.Type != tpm2.TPMAlgECC || !pub.ObjectAttributes.SignEncrypt {
-		return nil, errors.New("not an ECDSA P-256 signing key")
+		return nil, errNotECDSA
 	}
 	pk, err := tpm2.Pub(*pub)
 	if err != nil {
 		return nil, err
 	}
 	ec, ok := pk.(*ecdsa.PublicKey)
-	if !ok || ec.Curve != elliptic.P256() {
-		return nil, errors.New("not an ECDSA P-256 signing key")
+	if !ok || hashOf(ec.Curve) == 0 {
+		return nil, errNotECDSA
 	}
 	return &Key{Path: path, Comment: tk.Description, Public: ec, tk: tk}, nil
+}
+
+var errNotECDSA = errors.New("not an ECDSA P-256 or P-384 signing key")
+
+// hashOf is the hash a curve's ssh signature uses (RFC 5656 6.2.1), and so
+// the one the TPM signs with: SHA-256 for P-256, SHA-384 for P-384. 0 is a
+// curve quoin does not take.
+func hashOf(c elliptic.Curve) crypto.Hash {
+	switch c {
+	case elliptic.P256():
+		return crypto.SHA256
+	case elliptic.P384():
+		return crypto.SHA384
+	}
+	return 0
 }
 
 // TPM is one long-lived connection with the parent and every key used so far
@@ -119,8 +135,9 @@ type signer struct {
 func (s signer) Public() crypto.PublicKey { return s.k.Public }
 
 func (s signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts.HashFunc() != crypto.SHA256 {
-		return nil, fmt.Errorf("%v is not SHA-256", opts.HashFunc())
+	want := hashOf(s.k.Public.Curve)
+	if opts.HashFunc() != want || len(digest) != want.Size() {
+		return nil, fmt.Errorf("%v is not %v, the hash of a %s key", opts.HashFunc(), want, s.k.Public.Curve.Params().Name)
 	}
 	return s.t.sign(s.k, digest)
 }
@@ -155,7 +172,7 @@ func (t *TPM) trySign(k *Key, digest []byte) ([]byte, error) {
 		Digest:    tpm2.TPM2BDigest{Buffer: digest},
 		InScheme: tpm2.TPMTSigScheme{
 			Scheme:  tpm2.TPMAlgECDSA,
-			Details: tpm2.NewTPMUSigScheme(tpm2.TPMAlgECDSA, &tpm2.TPMSSchemeHash{HashAlg: tpm2.TPMAlgSHA256}),
+			Details: tpm2.NewTPMUSigScheme(tpm2.TPMAlgECDSA, &tpm2.TPMSSchemeHash{HashAlg: tpmHash[hashOf(k.Public.Curve)]}),
 		},
 		Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck},
 	}.Execute(t.tpm)
@@ -164,6 +181,8 @@ func (t *TPM) trySign(k *Key, digest []byte) ([]byte, error) {
 	}
 	return keyfile.EncodeSignatureASN1(&rsp.Signature)
 }
+
+var tpmHash = map[crypto.Hash]tpm2.TPMAlgID{crypto.SHA256: tpm2.TPMAlgSHA256, crypto.SHA384: tpm2.TPMAlgSHA384}
 
 func (t *TPM) connect() error {
 	if t.tpm == nil {
@@ -204,13 +223,77 @@ func named(err error) error {
 	return err
 }
 
+// Curve names the curve of a new key.
+type Curve string
+
+const (
+	// Auto is P384 when the TPM has both P-384 and SHA-384, else P256.
+	Auto Curve = "auto"
+	P256 Curve = "p256"
+	P384 Curve = "p384"
+)
+
+var curveIDs = map[Curve]tpm2.TPMECCCurve{P256: tpm2.TPMECCNistP256, P384: tpm2.TPMECCNistP384}
+
+// ParseCurve reads a -curve value.
+func ParseCurve(s string) (Curve, error) {
+	switch c := Curve(s); c {
+	case Auto, P256, P384:
+		return c, nil
+	}
+	return "", fmt.Errorf("curve %q is not auto, p256 or p384", s)
+}
+
+// autoCurve is what Auto picks on a TPM with these curves, and with
+// SHA-384 or not.
+func autoCurve(curves []tpm2.TPMECCCurve, sha384 bool) Curve {
+	if sha384 && slices.Contains(curves, tpm2.TPMECCNistP384) {
+		return P384
+	}
+	return P256
+}
+
+// auto asks the TPM for its curves and for SHA-384, and picks.
+func (t *TPM) auto() (Curve, error) {
+	rsp, err := tpm2.GetCapability{Capability: tpm2.TPMCapECCCurves, PropertyCount: 64}.Execute(t.tpm)
+	if err != nil {
+		return "", err
+	}
+	curves, err := rsp.CapabilityData.Data.ECCCurves()
+	if err != nil {
+		return "", err
+	}
+	rsp, err = tpm2.GetCapability{Capability: tpm2.TPMCapAlgs, Property: uint32(tpm2.TPMAlgSHA384), PropertyCount: 1}.Execute(t.tpm)
+	if err != nil {
+		return "", err
+	}
+	algs, err := rsp.CapabilityData.Data.Algorithms()
+	if err != nil {
+		return "", err
+	}
+	sha384 := len(algs.AlgProperties) > 0 && algs.AlgProperties[0].Alg == tpm2.TPMAlgSHA384
+	return autoCurve(curves.ECCCurves, sha384), nil
+}
+
 // Generate makes a key the way stock ssh-tpm-keygen does, DA protection on
 // unless noDA, and writes dir/id_ecdsa.tpm and dir/id_ecdsa.pub in its format.
-func Generate(t *TPM, dir, comment string, noDA bool) (*Key, error) {
+// Auto picks the curve from what the TPM has.
+func Generate(t *TPM, dir, comment string, curve Curve, noDA bool) (*Key, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := t.connect(); err != nil {
 		return nil, err
+	}
+	if curve == Auto {
+		c, err := t.auto()
+		if err != nil {
+			return nil, named(err)
+		}
+		curve = c
+	}
+	curveID, ok := curveIDs[curve]
+	if !ok {
+		return nil, fmt.Errorf("curve %q is not auto, p256 or p384", curve)
 	}
 	rsp, err := tpm2.Create{
 		ParentHandle: *t.parent,
@@ -227,7 +310,7 @@ func Generate(t *TPM, dir, comment string, noDA bool) (*Key, error) {
 				Decrypt:             true,
 			},
 			Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{
-				CurveID: tpm2.TPMECCNistP256,
+				CurveID: curveID,
 				Scheme:  tpm2.TPMTECCScheme{Scheme: tpm2.TPMAlgNull},
 			}),
 		}),

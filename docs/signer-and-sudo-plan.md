@@ -36,7 +36,7 @@ The work, done together:
 
 Goals:
 
-1. SSH keys live in the TPM (ECDSA P-256 only). A key works only on its own chip, and only `ssh-signer` can open the TPM.
+1. SSH keys live in the TPM (ECDSA P-256; P-384 added later, see signer.md "Key curves"). A key works only on its own chip, and only `ssh-signer` can open the TPM.
 2. Every signature is journaled with its requester and destination, verified wherever ssh binds the session.
 3. One question per new situation: Allow once, Allow for a time the person picks, or Refuse.
 4. No-tty sudo: the person types the password once per claude per window, and still sees every command.
@@ -144,7 +144,7 @@ Prompts rise for agent SSH, which is silent today. Typing falls for agent sudo; 
 
 ### 4.1 Keys and the TPM
 
-- **ECDSA P-256 only.** No RSA key and no gateway key on the TPM. The gateway keeps the old ed25519 file key, authorized there only, until it runs a current OpenSSH; no further gateway work is in this plan.
+- **ECDSA P-256 only.** (Later: P-384 too, the default where the TPM has it.) No RSA key and no gateway key on the TPM. The gateway keeps the old ed25519 file key, authorized there only, until it runs a current OpenSSH; no further gateway work is in this plan.
 - **Keys come from stock `ssh-tpm-keygen`** at M0.5, with its defaults: DA protection on, `emptyAuth` (an empty passphrase at its prompt), `userWithAuth`, no policy, parent the transient H-2 ECC primary. The signer loads those same files later. `frisket-signer keygen` (~100 lines) makes new keys the same way for recovery and new hosts; `--no-da` exists and is unused.
 - **TPM access is the boundary.** Anyone who can read a blob and open `/dev/tpmrm0` can sign with it. `security.tpm2.enable` puts `/dev/tpmrm0` at `root:tss 0660`. When the signer is enabled, an assertion over effective membership (members, `extraGroups`, primary group) keeps every login user out of `tss`. Blobs are useless off their chip (`TPM_RC_INTEGRITY`) [spike: tpm-keys].
 - **The parent is transient and cached.** The signer creates the H-2 ECC primary on a long-lived `/dev/tpmrm0` fd and keeps it (and loaded keys) there [spike: g0]. On any TPM error other than integrity or lockout, it closes the fd (the kernel flushes everything on it), rebuilds, and retries that sign once.
@@ -300,7 +300,7 @@ exit:      connection closes → check-in gone, any row withdrawn
 
 - `serve [-config FILE]`: reads its settings from FILE (default `/etc/frisket-signer/config.json`), strictly: an unknown key, a second value or a rule other than `allow` or `ask` is an error. Takes its listener from `internal/sdnotify.Listen()` (fd named `agent`) and exits non-zero without it. Loads the keys, then `READY=1`.
 - `check FILE`: reads FILE as `serve` would. `schema`: prints the file's JSON Schema.
-- `keygen -out DIR [-comment C] [--no-da]`: writes `id_ecdsa.tpm` and `id_ecdsa.pub` in stock's format. Runs as `ssh-signer` through the `frisket-signer-keygen` oneshot, because `tss` comes only from the unit.
+- `keygen -out DIR [-comment C] [-curve auto|p256|p384] [--no-da]`: writes `id_ecdsa.tpm` and `id_ecdsa.pub` in stock's format. Runs as `ssh-signer` through the `frisket-signer-keygen` oneshot, because `tss` comes only from the unit.
 
 Packages:
 

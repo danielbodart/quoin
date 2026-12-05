@@ -6,7 +6,21 @@ const std = @import("std");
 const agent = @import("agent");
 
 const p256 = "ecdsa-sha2-nistp256";
+const p384 = "ecdsa-sha2-nistp384";
 const ed25519 = "ssh-ed25519";
+
+/// An ECDSA key type std verifies: its ssh name, its curve name, and the
+/// std scheme, whose hash is the one RFC 5656 gives the curve.
+const Ecdsa = struct {
+    kind: []const u8,
+    curve: []const u8,
+    Ec: type,
+};
+
+const ecdsas = [_]Ecdsa{
+    .{ .kind = p256, .curve = "nistp256", .Ec = std.crypto.sign.ecdsa.EcdsaP256Sha256 },
+    .{ .kind = p384, .curve = "nistp384", .Ec = std.crypto.sign.ecdsa.EcdsaP384Sha384 },
+};
 
 /// The key types golang.org/x/crypto/ssh parses, which a host key must be
 /// for quoin-signer to read the message it is in. Not ssh-dss: x/crypto
@@ -42,8 +56,8 @@ pub fn line(text: []const u8, out: []u8) ?[]u8 {
     return out[0..n];
 }
 
-/// Whether a remote key may be listed: nistp256, as the TPM makes, or
-/// ed25519, the two std verifies.
+/// Whether a remote key may be listed: nistp256 or nistp384, as the TPM
+/// makes, or ed25519, the three std verifies.
 pub fn listable(blob: []const u8) bool {
     var r: agent.Reader = .{ .b = blob };
     const kind = r.string() orelse return false;
@@ -51,12 +65,19 @@ pub fn listable(blob: []const u8) bool {
         const k = r.string() orelse return false;
         return k.len == 32 and r.done();
     }
-    if (!std.mem.eql(u8, kind, p256)) return false;
-    const curve = r.string() orelse return false;
-    const q = r.string() orelse return false;
-    if (!std.mem.eql(u8, curve, "nistp256") or q.len != 65 or q[0] != 4 or !r.done()) return false;
-    _ = std.crypto.sign.ecdsa.EcdsaP256Sha256.PublicKey.fromSec1(q) catch return false;
-    return true;
+    inline for (ecdsas) |e| {
+        if (std.mem.eql(u8, kind, e.kind)) return ecdsaKey(e, &r) != null;
+    }
+    return false;
+}
+
+/// The rest of an ECDSA key blob after its type: the curve name, which
+/// must be the type's, and an uncompressed point on the curve.
+fn ecdsaKey(comptime e: Ecdsa, r: *agent.Reader) ?e.Ec.PublicKey {
+    const curve = r.string() orelse return null;
+    const q = r.string() orelse return null;
+    if (!std.mem.eql(u8, curve, e.curve) or q.len != e.Ec.PublicKey.uncompressed_sec1_encoded_length or q[0] != 4 or !r.done()) return null;
+    return e.Ec.PublicKey.fromSec1(q) catch null;
 }
 
 /// The listed keys in `text`, authorized_keys lines, in agent.validKeys'
@@ -100,28 +121,31 @@ pub fn verify(key: []const u8, message: []const u8, sig: []const u8) bool {
         Ed.Signature.fromBytes(blob[0..64].*).verify(message, pk) catch return false;
         return true;
     }
-    if (!std.mem.eql(u8, kind, p256)) return false;
-    const Ec = std.crypto.sign.ecdsa.EcdsaP256Sha256;
-    _ = kr.string() orelse return false;
-    const q = kr.string() orelse return false;
-    if (!kr.done()) return false;
-    const pk = Ec.PublicKey.fromSec1(q) catch return false;
+    inline for (ecdsas) |e| {
+        if (std.mem.eql(u8, kind, e.kind)) return ecdsaVerify(e, &kr, message, blob);
+    }
+    return false;
+}
+
+fn ecdsaVerify(comptime e: Ecdsa, kr: *agent.Reader, message: []const u8, blob: []const u8) bool {
+    const pk = ecdsaKey(e, kr) orelse return false;
+    const n = e.Ec.SecretKey.encoded_length;
     var br: agent.Reader = .{ .b = blob };
-    var rs: [64]u8 = undefined;
-    if (!mpint(br.string() orelse return false, rs[0..32]) or !mpint(br.string() orelse return false, rs[32..64]) or !br.done()) return false;
-    Ec.Signature.fromBytes(rs).verify(message, pk) catch return false;
+    var rs: [2 * n]u8 = undefined;
+    if (!mpint(n, br.string() orelse return false, rs[0..n]) or !mpint(n, br.string() orelse return false, rs[n .. 2 * n]) or !br.done()) return false;
+    e.Ec.Signature.fromBytes(rs).verify(message, pk) catch return false;
     return true;
 }
 
-/// An SSH mpint, positive and at most 32 bytes once its sign byte is gone,
+/// An SSH mpint, positive and at most n bytes once its sign byte is gone,
 /// right-aligned into `out`.
-fn mpint(b: []const u8, out: *[32]u8) bool {
+fn mpint(comptime n: usize, b: []const u8, out: *[n]u8) bool {
     var v = b;
     if (v.len == 0 or v[0] & 0x80 != 0) return false;
     if (v[0] == 0) v = v[1..];
-    if (v.len > 32) return false;
+    if (v.len > n) return false;
     @memset(out, 0);
-    @memcpy(out[32 - v.len ..], v);
+    @memcpy(out[n - v.len ..], v);
     return true;
 }
 
@@ -142,21 +166,21 @@ fn sshString(out: []u8, at: *usize, b: []const u8) void {
     at.* += 4 + b.len;
 }
 
-fn p256Blob(out: []u8, kp: std.crypto.sign.ecdsa.EcdsaP256Sha256.KeyPair) []u8 {
+fn ecdsaBlob(comptime e: Ecdsa, out: []u8, kp: e.Ec.KeyPair) []u8 {
     var at: usize = 0;
-    sshString(out, &at, p256);
-    sshString(out, &at, "nistp256");
+    sshString(out, &at, e.kind);
+    sshString(out, &at, e.curve);
     sshString(out, &at, &kp.public_key.toUncompressedSec1());
     return out[0..at];
 }
 
-fn p256Sig(out: []u8, sig: std.crypto.sign.ecdsa.EcdsaP256Sha256.Signature) []u8 {
-    var inner: [80]u8 = undefined;
+fn ecdsaSig(comptime e: Ecdsa, out: []u8, sig: e.Ec.Signature) []u8 {
+    var inner: [112]u8 = undefined;
     var ia: usize = 0;
     for ([_][]const u8{ &sig.r, &sig.s }) |half| {
         var v: []const u8 = half;
         while (v.len > 1 and v[0] == 0) v = v[1..];
-        var m: [33]u8 = undefined;
+        var m: [e.Ec.SecretKey.encoded_length + 1]u8 = undefined;
         const n = if (v[0] & 0x80 != 0) blk: {
             m[0] = 0;
             @memcpy(m[1 .. 1 + v.len], v);
@@ -168,26 +192,56 @@ fn p256Sig(out: []u8, sig: std.crypto.sign.ecdsa.EcdsaP256Sha256.Signature) []u8
         sshString(&inner, &ia, m[0..n]);
     }
     var at: usize = 0;
-    sshString(out, &at, p256);
+    sshString(out, &at, e.kind);
     sshString(out, &at, inner[0..ia]);
     return out[0..at];
 }
 
-test "a nistp256 signature over the message verifies, and over anything else, or from another key, does not" {
-    const Ec = std.crypto.sign.ecdsa.EcdsaP256Sha256;
-    const kp = Ec.KeyPair.generate();
-    const other = Ec.KeyPair.generate();
-    var kb: [128]u8 = undefined;
-    const key = p256Blob(&kb, kp);
-    var ob: [128]u8 = undefined;
-    const other_key = p256Blob(&ob, other);
+test "an ecdsa signature over the message verifies, and over anything else, or from another key, does not" {
+    inline for (ecdsas) |e| {
+        const kp = e.Ec.KeyPair.generate();
+        const other = e.Ec.KeyPair.generate();
+        var kb: [160]u8 = undefined;
+        const key = ecdsaBlob(e, &kb, kp);
+        var ob: [160]u8 = undefined;
+        const other_key = ecdsaBlob(e, &ob, other);
+        var sb: [160]u8 = undefined;
+        const sig = ecdsaSig(e, &sb, try kp.sign("the message", null));
+        try testing.expect(listable(key));
+        try testing.expect(verify(key, "the message", sig));
+        try testing.expect(!verify(key, "another message", sig));
+        try testing.expect(!verify(other_key, "the message", sig));
+        try testing.expect(!verify(key, "the message", sig[0 .. sig.len - 1]));
+    }
+}
+
+test "a nistp384 signature named nistp256, or a nistp256 point named nistp384, does not verify" {
+    const e384 = ecdsas[1];
+    const kp = e384.Ec.KeyPair.generate();
+    var kb: [160]u8 = undefined;
+    const key = ecdsaBlob(e384, &kb, kp);
     var sb: [160]u8 = undefined;
-    const sig = p256Sig(&sb, try kp.sign("the message", null));
-    try testing.expect(listable(key));
-    try testing.expect(verify(key, "the message", sig));
-    try testing.expect(!verify(key, "another message", sig));
-    try testing.expect(!verify(other_key, "the message", sig));
-    try testing.expect(!verify(key, "the message", sig[0 .. sig.len - 1]));
+    const sig = ecdsaSig(e384, &sb, try kp.sign("m", null));
+    try testing.expect(verify(key, "m", sig));
+    var wb: [160]u8 = undefined;
+    var wa: usize = 0;
+    sshString(&wb, &wa, p256);
+    sshString(&wb, &wa, sig[4 + p384.len + 4 ..]);
+    try testing.expect(!verify(key, "m", wb[0..wa]));
+    const kp256 = ecdsas[0].Ec.KeyPair.generate();
+    var mb: [160]u8 = undefined;
+    var ma: usize = 0;
+    sshString(&mb, &ma, p384);
+    sshString(&mb, &ma, "nistp384");
+    sshString(&mb, &ma, &kp256.public_key.toUncompressedSec1());
+    try testing.expect(!listable(mb[0..ma]));
+}
+
+test "a nistp384 key line from ssh-keygen is listed" {
+    const text = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBOmfVrdWp0GGl8adKnecbxBmM+ssKdg5kpoT4BPYUOm8AsfwLhdhBiwTgbszN50gtnWFBWfQqiQusX0BnQZdHCh+BbagvAWjmS9OT/XhMYSKPY8c+rkvICnfXp0fk33iaA== x\n";
+    var out: [256]u8 = undefined;
+    const got = listed(text, &out).?;
+    try testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, got[0..4], .big));
 }
 
 test "an ed25519 signature verifies against its key and its format must name the key's type" {

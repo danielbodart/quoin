@@ -45,9 +45,10 @@ const usage = `quoin-signer -- SSH keys in the TPM, asked for through galley
   quoin-signer schema
         Print the config file's JSON Schema.
 
-  quoin-signer keygen -out DIR [-comment C] [--no-da]
+  quoin-signer keygen -out DIR [-comment C] [-curve auto|p256|p384] [--no-da]
         Make a key in the TPM and write DIR/id_ecdsa.tpm and DIR/id_ecdsa.pub
-        in stock ssh-tpm-agent's format.
+        in stock ssh-tpm-agent's format. auto, the default, is p384 when the
+        TPM has P-384 and SHA-384, else p256.
 
   quoin-signer version
         Print the release this binary is, as scripts/build.sh stamped it.
@@ -183,6 +184,7 @@ func runKeygen(argv []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	out := fs.String("out", "", "the directory to write id_ecdsa.tpm and id_ecdsa.pub to")
 	comment := fs.String("comment", "", "the public key's comment")
+	curve := fs.String("curve", string(tpmkey.Auto), "the key's curve: auto (p384 when the TPM has it, else p256), p256 or p384")
 	noDA := fs.Bool("no-da", false, "turn off the key's dictionary-attack protection")
 	if err := fs.Parse(argv); err != nil {
 		return err
@@ -190,6 +192,14 @@ func runKeygen(argv []string) error {
 	if *out == "" {
 		return errors.New("-out is required")
 	}
-	_, err := tpmkey.Generate(tpmkey.Device(tpmDevice), *out, *comment, *noDA)
-	return err
+	c, err := tpmkey.ParseCurve(*curve)
+	if err != nil {
+		return err
+	}
+	k, err := tpmkey.Generate(tpmkey.Device(tpmDevice), *out, *comment, c, *noDA)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("made an ECDSA %s key in %s\n", k.Public.Curve.Params().Name, *out)
+	return nil
 }

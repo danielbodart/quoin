@@ -74,6 +74,7 @@ in `tss`. Log out and in after leaving it.
 | `ssh.hosts.<name>` | `{ }` | A direct login from any program to the host key listed under `name` in `ssh_known_hosts`, or under a name the pattern `name` matches: `allow` or `ask`. |
 | `loginSigners` | `[ ]` | System units, `name.service`, whose main process, run as `forUser`, has its logins signed unasked. |
 | `policySigners` | `[ ]` | System units whose main process, run as `forUser`, may send a `policy-sign` marked `approved`, which is signed unasked, and nothing else. |
+| `keyCurve` | `"auto"` | The curve of the key `quoin-signer-keygen` makes: `auto`, `p256` or `p384`. See [Key curves](#key-curves). Not in the config file. |
 
 `ssh.hosts` keys may be patterns: `*` alone is one label, `*` within a
 label any run of it (`*-ap`), and `**` as the first label one or more
@@ -347,6 +348,44 @@ signer through a socket of its own that refuses everything else; frisket's
 per-policy git signing socket is one (see
 https://github.com/danielbodart/frisket#commit-signing-from-a-sandbox). The
 signer sees such a sign as the serving program's, made under `sshsig.git`.
+
+## Key curves
+
+The signer takes ECDSA P-256 and P-384 keys. A P-256 key signs with
+SHA-256, and a P-384 key with SHA-384, as `ecdsa-sha2-nistp384` requires.
+The keys can be in the directory at the same time.
+
+keygen makes a P-384 key when the TPM has the P-384 curve and SHA-384.
+Otherwise it makes a P-256 key. Set `keyCurve` to `p256` or `p384` to
+choose. A `p384` key on a TPM without P-384 fails at keygen. Intel PTT
+on Alder Lake has P-384. Some older or discrete TPMs have P-256 only.
+A key from stock `ssh-tpm-keygen -t ecdsa -b 384` also works.
+
+To change a host from a P-256 key to a P-384 key:
+
+1. Empty `/var/lib/quoin-signer/new/`.
+2. Make the key: `sudo systemctl start quoin-signer-keygen`.
+3. Read the new public key: `sudo cat /var/lib/quoin-signer/new/id_ecdsa.pub`.
+   It starts with `ecdsa-sha2-nistp384`.
+4. Add the public key everywhere the old key is. Keep the old key there
+   for now:
+   - each server's `authorized_keys` (NixOS `users.users.<name>.openssh.authorizedKeys.keys`);
+   - GitHub, as an authentication key and, for commit signatures, as a
+     signing key;
+   - git's allowed signers file (`gpg.ssh.allowedSignersFile`);
+   - `services.quoin.policy.allowedSigners`, if the key signs policy files;
+   - `services.quoin.sudo.remoteKeys` on the hosts that take this host's
+     remote sudo, Linux and Mac.
+5. Deploy those changes.
+6. Move the key in: `sudo mv /var/lib/quoin-signer/new/id_ecdsa.tpm /var/lib/quoin-signer/id_ecdsa-p384.tpm`.
+7. Restart the signer: `sudo systemctl restart quoin-signer`.
+8. Make sure that `ssh-add -l` shows both keys.
+9. Test a login, a commit signature and a remote sudo.
+10. Remove the old `.tpm` file and the old public key everywhere.
+
+The agent offers its keys in file name order. ssh tries each key in that
+order. Remove the old key soon, so that a server does not count a failed
+try against `MaxAuthTries`.
 
 ## Recovery
 

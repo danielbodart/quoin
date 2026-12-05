@@ -484,7 +484,7 @@ gate's remote half in sudo's own process. It is the Linux plugin and gate, step 
   and none to a plain sign, which a stock agent would give. Nothing waits
   on a timer.
 
-The listed keys are nistp256 or ed25519, the two Zig's std verifies; a
+The listed keys are nistp256, nistp384 or ed25519, the three Zig's std verifies; a
 line of any other type fails the file, and remote mode is off. The module
 adds `Defaults noninteractive_auth` and `Defaults timestamp_type=tty`, as
 on Linux, so `sudo -n` reaches the gate and a no-tty sudo leaves no ticket;

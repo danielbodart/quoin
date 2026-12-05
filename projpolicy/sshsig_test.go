@@ -46,8 +46,12 @@ func stockKey(t *testing.T, kg, typ string) (string, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "id_"+typ)
 	args := []string{"-q", "-t", typ, "-N", "", "-C", "test", "-f", path}
-	if typ == "rsa" {
+	switch typ {
+	case "rsa":
 		args = append(args, "-b", "2048")
+	case "ecdsa384":
+		args[2] = "ecdsa"
+		args = append(args, "-b", "384")
 	}
 	if out, err := run(t, kg, args...); err != nil {
 		t.Fatalf("ssh-keygen -t %s: %v\n%s", typ, err, out)
@@ -82,7 +86,7 @@ var message = "{\n  \"version\": 2\n}\n"
 
 func TestStockSignaturesVerify(t *testing.T) {
 	kg := sshKeygen(t)
-	for _, typ := range []string{"ed25519", "ecdsa", "rsa"} {
+	for _, typ := range []string{"ed25519", "ecdsa", "ecdsa384", "rsa"} {
 		for _, hash := range []string{"", "sha256", "sha512"} {
 			t.Run(typ+"/"+hash, func(t *testing.T) {
 				key, pub := stockKey(t, kg, typ)
@@ -126,9 +130,10 @@ func goSigners(t *testing.T) map[string]ssh.Signer {
 	t.Helper()
 	_, ed, _ := ed25519.GenerateKey(rand.Reader)
 	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ec384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	rs, _ := rsa.GenerateKey(rand.Reader, 2048)
 	out := map[string]ssh.Signer{}
-	for name, k := range map[string]any{"ed25519": ed, "ecdsa": ec, "rsa": rs} {
+	for name, k := range map[string]any{"ed25519": ed, "ecdsa": ec, "ecdsa384": ec384, "rsa": rs} {
 		s, err := ssh.NewSignerFromKey(k)
 		if err != nil {
 			t.Fatal(err)
