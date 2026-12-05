@@ -297,8 +297,11 @@ func (s *session) send(write func(io.Writer) error) error {
 	return write(s.c)
 }
 
-// restart sends the 'R' and closes the connection, which ends a read of
-// the sudo's next request.
+// restart sends the 'R' and shuts the connection both ways. The sudo
+// reads the 'R', then EOF; the session's read of a next request ends, and
+// so does galley's hang-up watch. It never closes the descriptor: a close
+// waits while the hang-up watch polls it, which can be until the sudo
+// hangs up.
 func (s *session) restart() {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
@@ -308,7 +311,8 @@ func (s *session) restart() {
 	s.ended = true
 	err := writeReply(s.c, replyRestart, []byte(restartMessage))
 	s.g.Log.Info("restart", "pid", s.peer.Pid, "sent", err == nil)
-	s.c.Close()
+	s.c.CloseWrite()
+	s.c.CloseRead()
 }
 
 func (s *session) run() {
