@@ -1,0 +1,63 @@
+{
+  "version": "0.139.44",
+  "assets": {
+    "x86_64-linux": {
+      "quoin": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-0.139.44-linux-amd64",
+        "hash": "sha256-Gpxm9nBapVFKqgIH5F2XWpeaDt1vxlYXVha2PgF71t8="
+      },
+      "quoin-signer": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-signer-0.139.44-linux-amd64",
+        "hash": "sha256-RWioi9M1DEPR6HqRSlhDEM0NTF97ClHViyVuHurrZkI="
+      },
+      "quoin-sudo": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-sudo-0.139.44-linux-amd64",
+        "hash": "sha256-zZWschx4r28GfJdEhqmWeygqLNxEpgYgH8eBWk/ak20="
+      },
+      "quoin-courier": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-courier-0.139.44-linux-amd64",
+        "hash": "sha256-XKQ462Cb/8s7U05+iSXahHbkADr7tuNegRkXEUqv8Wo="
+      },
+      "fakegalley": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/fakegalley-0.139.44-linux-amd64",
+        "hash": "sha256-/TuwfnII+V/Wp4k7i5b5Wt++Lf5kTWjWH5fb3DFNOnY="
+      },
+      "agenttamper": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/agenttamper-0.139.44-linux-amd64",
+        "hash": "sha256-oGoDcHQ8NMHQdn7GXjQYTgm+0DCG9gJragvqPMHl6HU="
+      }
+    },
+    "aarch64-linux": {
+      "quoin": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-0.139.44-linux-arm64",
+        "hash": "sha256-B1/LQzKUUs29yr2Zcgl5v394AoktplLQvxiIQ7442oo="
+      },
+      "quoin-signer": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-signer-0.139.44-linux-arm64",
+        "hash": "sha256-QLvFkkw+/dcsxHB8xAQBQfhINB/cdvELAwX+N+lsLA0="
+      },
+      "quoin-sudo": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-sudo-0.139.44-linux-arm64",
+        "hash": "sha256-HlSlcwmFyq8N3woP1xl4lRP7XxzejfCKCYzhxwsfBro="
+      },
+      "quoin-courier": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-courier-0.139.44-linux-arm64",
+        "hash": "sha256-QhWREbVwyJwDKpu3lij5RIp1zvt5jcEYD74Z4026b/o="
+      },
+      "fakegalley": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/fakegalley-0.139.44-linux-arm64",
+        "hash": "sha256-UCTOgF2VqljBe5dUhQfeXfSPWBtrDwLHB/qGqxUKGPE="
+      },
+      "agenttamper": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/agenttamper-0.139.44-linux-arm64",
+        "hash": "sha256-ivsxOgV4UJw1f4JwM+2pe2pHU9NJwsWcnoaY3iFY0Lk="
+      }
+    },
+    "aarch64-darwin": {
+      "quoin-sudo": {
+        "url": "https://github.com/danielbodart/quoin/releases/download/v0.139.44/quoin-sudo-0.139.44-darwin-arm64",
+        "hash": "sha256-RPoyCaqAwg+5A9RGy5U/v+rhCInpM3+G05c4+XK9ReQ="
+      }
+    }
+  }
+}
