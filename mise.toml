@@ -1,7 +1,7 @@
 # The toolchain and the tasks CI and people call. Go is pinned to the patch:
 # it compiles the release's binaries (scripts/build.sh), which the flake
 # installs as they are, so CI and a laptop compile with the same compiler.
-# Its major.minor is the one nixpkgs' go_1_27 has on nixos-26.05, which the
+# Its major.minor is the one nixpkgs' go_1_27 has on nixos-unstable, which the
 # flake's dev shell offers; the weekly update moves the patch, a new minor
 # moves by hand with the nixpkgs attribute.
 #

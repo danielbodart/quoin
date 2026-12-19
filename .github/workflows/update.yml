@@ -1,6 +1,6 @@
 # The weekly update: every dependency of every kind moves, in one window
 # every danielbodart repo shares, Sunday 21:23 UTC. nix-config takes its own
-# at 23:23 on the same nixos-26.05, so the Zig plugin's Nix build here is
+# at 23:23 on the same nixos-unstable, so the Zig plugin's Nix build here is
 # the derivation nix-config then builds, already in the danielbodart cache.
 # quoin's Go binaries are a release's, pinned by tag (flake.nix), so nothing
 # here is built for them.

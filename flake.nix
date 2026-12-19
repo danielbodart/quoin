@@ -1,11 +1,11 @@
 {
   description = "The host's gatekeepers: SSH keys in the TPM, sudo with no terminal, and a project's signed policy, asked through galley";
 
-  # nixos-26.05, the release nix-config builds every host from, so the Zig
+  # nixos-unstable, which nix-config builds every host from, so the Zig
   # plugin this flake builds and pushes to the cache is the derivation a
   # host builds. The Go packages are the release's binaries, whatever
   # nixpkgs is (see release, below).
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs }:
     let
